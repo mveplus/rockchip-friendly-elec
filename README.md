@@ -221,6 +221,54 @@ $ df -h /
 - If an Armbian update regenerates `/boot/boot.scr` on the **eMMC** (only when booted from eMMC), the hook is lost
   and the eMMC becomes the default again. Re-apply the hook (step 6 of the script).
 
+## 8. Hardware accelerators
+
+With the Armbian **vendor** kernel (6.1.172-vendor-rk35xx), all of Rockchip's accelerator drivers load.
+Checked via `/sys/module`, `/sys/class/devfreq` and `/dev`:
+
+| Accelerator | Driver on the board | What it does |
+|---|---|---|
+| **NPU** (6 TOPS INT8, 3 cores) | `rknpu` 0.9.8, `fdab0000.npu` | Neural-network inference |
+| **VPU** (video codec) | `mpp_service`, 2× `rkvenc` | Hardware H.264/H.265 encode, H.264/H.265/AV1 decode up to 8K |
+| **GPU** Mali-G610 | `mali0` | OpenCL, graphics |
+| **RGA** 2D | `rockchip_rga` | Fast resize/colour conversion (camera pipelines) |
+
+### Home-lab uses
+
+| Use | Accelerator | Notes |
+|---|---|---|
+| **Frigate** NVR | NPU (detector) + VPU (decode) | Built-in Rockchip detector, low-power object detection on several cameras |
+| **Immich** photos | NPU | Its machine-learning service supports RKNN (faces, smart search) |
+| Local LLMs (**RKLLM**) | NPU | 1–3B models (Qwen, Llama 3.2) at usable speeds |
+| Speech-to-text (Whisper RKNN) | NPU | Local voice pipeline, e.g. Home Assistant |
+| Custom vision models | NPU | Convert ONNX → RKNN with `rknn-toolkit2` on x86, run with `rknn-toolkit-lite2` / C runtime |
+| **Jellyfin** | VPU | Rockchip hardware transcoding |
+| Docker / k3s node | CPU (8 cores), 16 GB, NVMe | General low-power server |
+| Router / firewall | 2× 2.5 GbE | OpenWrt/FriendlyWrt or nftables on Debian |
+| Small NAS | NVMe | OpenMediaVault, Samba, NFS |
+
+The NPU only runs models in **RKNN** format (mostly INT8-quantised). Popular projects ship ready-made RKNN models.
+Anything else must be converted first.
+
+*Validation status: drivers confirmed loaded; workloads not yet benchmarked.*
+
+## 9. U-Boot capabilities (network boot, SPI, boot order)
+
+From `/usr/lib/linux-u-boot-vendor-friendlyelec-rk3588/u-boot-config-target-1` (Armbian U-Boot v2026.07):
+
+| Feature | Config | Meaning |
+|---|---|---|
+| Ethernet in U-Boot | `CONFIG_RTL8169=y`, `PHY_REALTEK`, `DM_ETH`, `NET_LWIP` | Driver for the RTL8125 NICs, lwIP network stack |
+| Network boot | `CMD_DHCP`, `CMD_TFTPBOOT`, `CMD_PXE`, `BOOTMETH_EXTLINUX_PXE`, `BOOTMETH_EFILOADER` | PXE (extlinux), TFTP, EFI network boot |
+| Default `boot_targets` | `mmc1 mmc0 nvme scsi usb pxe dhcp spi` | Network boot is present, but last |
+| Persistent environment | `CONFIG_ENV_IS_IN_SPI_FLASH=y`, offset `0xC00000`, size `0x20000` | `saveenv` stores settings in SPI NOR, so the boot order can be made persistent |
+| SPI commands | `CMD_SF`, Winbond/Macronix/XMC/XTX | U-Boot can read/write the SPI NOR |
+| SPI image | `CONFIG_ROCKCHIP_SPI_IMAGE=y` → `u-boot-rockchip-spi.bin` (3.6 MB) | Fits well below the env at 12 MiB |
+| Boot menu | `CMD_BOOTMENU` not set | No interactive menu, the order comes from `boot_targets` |
+
+The environment lives in SPI **regardless of where U-Boot was loaded from**, so even the eMMC copy of U-Boot
+reads its saved settings from SPI. While that area is blank, the built-in defaults are used.
+
 ## Open issues / next steps
 
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
