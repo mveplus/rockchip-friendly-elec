@@ -1,0 +1,79 @@
+# T6 serial console excerpts (1.5 Mbaud, debug UART), 2026-11-28
+# Captured with tools/serial-console.py. SSD serial number removed.
+
+## 1. Manual PHY power-up at the U-Boot prompt (cable on 2nd port, NIC 06.00.00)
+=> echo ===== PHY power-up 06.00.00 =====
+===== PHY power-up 06.00.00 =====
+=> mw.l 0xf23000b8 0xd2001240
+=> mw.l 0xf23000b8 0x52010000; md.l 0xf23000b8 1; mw.l 0xf23000b8 0x52000000; md.l 0xf23000b8 1
+f23000b8: d20179a9                             .y..
+f23000b8: d2001040                             @...
+=> mw.l 0xf23000b8 0x52010000; md.l 0xf23000b8 1; mw.l 0xf23000b8 0x52000000; md.l 0xf23000b8 1
+f23000b8: d20179ad                             .y..
+f23000b8: d2001040                             @...
+=> setenv ethact eth1; setenv autoload no
+=> echo ===== dhcp; dhcp; echo rc=$?
+===== dhcp
+DHCP client bound to address 10.37.23.14 (4 ms)
+rc=0
+
+## 2. Automatic PXE boot from the boot-script hook (netboot=pxe)
+netboot: mode=pxe server=10.37.22.2
+starting USB...
+USB EHCI 1.00
+USB OHCI 1.0
+USB EHCI 1.00
+USB OHCI 1.0
+USB XHCI 1.10
+Bus usb@fc800000: 1 USB Device(s) found
+Bus usb@fc840000: 2 USB Device(s) found
+Bus usb@fc880000: 1 USB Device(s) found
+Bus usb@fc8c0000: 1 USB Device(s) found
+Bus usb@fc400000: 2 USB Device(s) found
+       scanning usb for storage devices... 0 Storage Device(s) found
+DHCP client bound to address 10.37.23.13 (5 ms)
+missing environment variable: pxeuuid
+Retrieving file: pxelinux.cfg/01-2a-f2-18-b1-29-d2
+Using eth_rtl8169 device
+TFTP from server 10.37.22.2; our IP address is 10.37.23.13
+Filename 'pxelinux.cfg/01-2a-f2-18-b1-29-d2'.
+Load address: 0xe00000
+Loading: 
+Retrieving file: pxelinux.cfg/0A25170D
+Using eth_rtl8169 device
+TFTP from server 10.37.22.2; our IP address is 10.37.23.13
+Filename 'pxelinux.cfg/0A25170D'.
+Load address: 0xe00000
+Loading: 
+Retrieving file: pxelinux.cfg/0A25170
+Using eth_rtl8169 device
+TFTP from server 10.37.22.2; our IP address is 10.37.23.13
+Filename 'pxelinux.cfg/0A25170'.
+Load address: 0xe00000
+Loading: 
+Retrieving file: pxelinux.cfg/0A2517
+Using eth_rtl8169 device
+TFTP from server 10.37.22.2; our IP address is 10.37.23.13
+Filename 'pxelinux.cfg/0A2517'.
+Load address: 0xe00000
+Loading: 
+Retrieving file: pxelinux.cfg/0A251
+Using eth_rtl8169 device
+TFTP from server 10.37.22.2; our IP address is 10.37.23.13
+Filename 'pxelinux.cfg/0A251'.
+Load address: 0xe00000
+Loading: 
+Retrieving file: pxelinux.cfg/0A25
+Using eth_rtl8169 device
+TFTP from server 10.37.22.2; our IP address is 10.37.23.13
+Filename 'pxelinux.cfg/0A25'.
+Load address: 0xe00000
+Loading: 
+Retrieving file: pxelinux.cfg/0A2
+
+## 3. EFI path: U-Boot loads iPXE, iPXE hangs after banner
+Booting /arm64\ipxe.efi
+iPXE initialising devices...
+iPXE 2.0.0+ (g21f9c) -- Open Source Network Boot Firmware -- https://ipxe.org
+Features: DNS HTTP HTTPS iSCSI TFTP VLAN SRP AoE EFI Menu
+Press Ctrl-B for the iPXE command line...DDR b8ce94f14b cym 25/09/26-15:48.05,fwver: v1.20

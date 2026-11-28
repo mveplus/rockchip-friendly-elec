@@ -296,10 +296,40 @@ netboot_server=<tftp server ip>
 
 [`board/apply-boot-hook.sh`](board/apply-boot-hook.sh) re-applies the hook to `boot.cmd` on both NVMe and eMMC.
 
-**Status (2026-11-28):** the normal boot with the new hook works. On the first armed `pxe` attempt, U-Boot sent **no DHCP request**
-that the server could see (only Linux's own DHCP appeared), and the board fell back to local boot as designed.
-Next step: serial console (debug UART, 1.5 Mbaud, 3.3 V) to see what `dhcp` reports in U-Boot: whether the NIC was not probed,
-the wrong port was used (`ethact`), or something else.
+### Findings (2026-11-28, with a serial console)
+
+Serial console: debug UART pads **GND / TX / RX** on the underside near the DC jack, 3.3 V, **1,500,000 baud**.
+A Sipeed sLogic in "UARTx4 HS" mode works (a Bus Pirate v4 cannot do 1.5 Mbaud). [`tools/serial-console.py`](tools/serial-console.py)
+owns the port, logs everything (`tail -f` the log to watch), can interrupt autoboot, and sends commands write-only.
+Gotchas: an empty Enter at the U-Boot prompt **repeats the previous command**, so send Ctrl-C instead. The sLogic's receive side
+occasionally stalls, and re-plugging its USB fixes it.
+
+1. **Live `boot_targets` is `mmc1 nvme mmc0 ...`**, so U-Boot boots the NVMe's `boot.scr` directly, before the eMMC.
+   The netboot block therefore must not sit behind the "booted from eMMC" check (fixed).
+2. **U-Boot finds both RTL8125s** (`net list`: `eth0` = `02.00.00` = 1st port, `eth1` = `06.00.00` = 2nd port) but gets **no link**:
+   no LEDs, `dhcp` fails instantly, and no packets reach the network.
+3. **Root cause: the RTL8125 PHY stays powered down.** Read through the PHY OCP window (MMIO `+0xb8`, BMCR = OCP `0xa400`,
+   BMSR = `0xa402`): `BMCR = 0x1840` (bit 11 *power-down* set), `BMSR` link = 0. U-Boot's `drivers/net/rtl8169.c` never touches
+   the PHY for the RTL8125. The driver is identical in v2026.07 and upstream `master`/v2027.01-rc3, so no newer release fixes it.
+4. **Manual fix:** `mw.l <MMIO>+0xb8 0xd2001240` (write BMCR = `0x1240`: power on + restart autonegotiation) brings the link up
+   within ~3 s: `BMCR 0x1040`, `BMSR 0x79ad` (link up, autonegotiation complete), LEDs on.
+5. With the PHY up: **DHCP (from the main router) works, TFTP works, `pxe get` + `pxe boot` work.** The T6 booted Linux from a
+   kernel/initrd/DTB served by the Pi (`netboot=pxe-uboot` on the kernel cmdline, ~6 MiB/s TFTP).
+6. TFTP/PXE always use **`eth0`** (both NICs share the name `eth_rtl8169`, and the lwIP stack falls back to the first one), so the
+   cable must be in the **first** port for network boot.
+7. **EFI path:** U-Boot loads `ipxe.efi` over TFTP and `bootefi` starts it, but iPXE hangs right after its banner.
+   With the full build the link stays up (iPXE's own driver hangs). With `snponly.efi` iPXE uses U-Boot's EFI network, which
+   re-initialises the NIC, and **the reset powers the PHY down again** (link LED goes off). Needs the driver fix below.
+
+The hook now powers up both PHYs before `dhcp` (fixed BAR addresses, overridable with `netboot_phy_regs` in `netboot.env`).
+**Automatic PXE boot from the hook is verified.** Serial excerpts: [`docs/serial-console-excerpts.log`](docs/serial-console-excerpts.log).
+
+### Proper fix (next)
+
+Patch `drivers/net/rtl8169.c` so that for the RTL8125 it clears BMCR power-down (and restarts autonegotiation) every time the
+NIC is started, as Linux's `r8169` driver does. Build U-Boot v2026.07 + patch, write it to the **SPI NOR**. The boot ROM then loads
+it first, and the eMMC copy stays as fallback. That fixes PXE, EFI/iPXE (`snponly`) and `pxe`/`dhcp` in `boot_targets` without the
+script workaround, and the boot order can then be persisted with `saveenv` (env in SPI at `0xC00000`).
 
 ## Open issues / next steps
 
@@ -323,6 +353,8 @@ flash-armbian-t6.sh          host: build loader + flash eMMC in Maskrom
 board/migrate-to-nvme.sh     board: clone system to NVMe, install hook
 board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd)
 board/apply-boot-hook.sh     board: re-apply hook to NVMe + eMMC boot.cmd
+tools/serial-console.py      host: 1.5 Mbaud serial logger / U-Boot command sender
+docs/serial-console-excerpts.log  key serial console captures
 board/sshd_config.d/         sshd key-only drop-in
 netboot/                     proxyDHCP + TFTP container for PXE / EFI netboot tests
 ```
