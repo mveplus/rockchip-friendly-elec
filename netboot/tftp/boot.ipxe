@@ -1,0 +1,6 @@
+#!ipxe
+echo NanoPC-T6 iPXE EFI netboot test
+set base tftp://${next-server}/armbian
+kernel ${base}/Image root=UUID=ac9633df-4f5f-47b5-8e4e-f9dc968113f1 rootwait rootfstype=ext4 console=ttyS2,1500000 console=tty1 consoleblank=0 cma=256M netboot=efi-ipxe initrd=initrd.img
+initrd ${base}/initrd.img
+boot

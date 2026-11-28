@@ -1,0 +1,13 @@
+# PXE / EFI netboot helper: proxyDHCP + TFTP only (no DNS, no address leases).
+# Coexists with a DNS-only dnsmasq (port 53) and Caddy (80/443) on the same host.
+services:
+  pxe:
+    build: .
+    image: netboot-pxe:local
+    container_name: netboot-pxe
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - ./dnsmasq.conf:/etc/dnsmasq.conf:ro
+      - ./tftp:/srv/tftp:ro
+    restart: "no"

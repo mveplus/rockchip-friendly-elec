@@ -269,6 +269,38 @@ From `/usr/lib/linux-u-boot-vendor-friendlyelec-rk3588/u-boot-config-target-1` (
 The environment lives in SPI **regardless of where U-Boot was loaded from**, so even the eMMC copy of U-Boot
 reads its saved settings from SPI. While that area is blank, the built-in defaults are used.
 
+## 10. Network boot test rig (PXE + EFI), work in progress
+
+[`netboot/`](netboot/) is a separate dnsmasq container meant to run next to an existing DNS-only dnsmasq and Caddy
+on a home server (here a Raspberry Pi 5 on the same /23 as the T6):
+
+- `port=0`: DNS off, so the existing dnsmasq keeps `:53`.
+- `dhcp-range=...,proxy`: **proxyDHCP** only. The router keeps leasing addresses; this only adds boot info.
+- Only answers **ARM64 UEFI** clients (`client-arch 11`), so x86 PCs on the LAN are ignored.
+- TFTP serves `pxelinux.cfg/default` (U-Boot extlinux), `boot.ipxe`, `arm64/ipxe.efi` (official iPXE build)
+  and the Armbian kernel/initrd/DTB copied from the T6 by [`netboot/fetch-artifacts.sh`](netboot/fetch-artifacts.sh).
+- Uses only ports 67, 69 and 4011. Verified afterwards that the existing dnsmasq (same PID, `:53`) and Caddy kept working.
+
+U-Boot's DHCP client does not take part in proxyDHCP, so the T6 side is driven by the boot-script hook:
+a file `/boot/netboot.env` on the NVMe arms a test.
+
+```
+netboot=pxe            # or: efi
+netboot_server=<tftp server ip>
+```
+
+- `pxe`: `dhcp` (address from the router), set `serverip`, `pxe get && pxe boot`, then Linux with `netboot=pxe-uboot` on the cmdline.
+- `efi`: `dhcp`, TFTP the DTB + `ipxe.efi`, `bootefi`. iPXE then does a real PXE DHCP (answered by proxyDHCP),
+  chains `boot.ipxe`, and boots the kernel through its EFI stub with `netboot=efi-ipxe`.
+- Any failure falls through to the normal local (NVMe) boot.
+
+[`board/apply-boot-hook.sh`](board/apply-boot-hook.sh) re-applies the hook to `boot.cmd` on both NVMe and eMMC.
+
+**Status (2026-11-28):** the normal boot with the new hook works. On the first armed `pxe` attempt, U-Boot sent **no DHCP request**
+that the server could see (only Linux's own DHCP appeared), and the board fell back to local boot as designed.
+Next step: serial console (debug UART, 1.5 Mbaud, 3.3 V) to see what `dhcp` reports in U-Boot: whether the NIC was not probed,
+the wrong port was used (`ethact`), or something else.
+
 ## Open issues / next steps
 
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
@@ -290,7 +322,9 @@ reads its saved settings from SPI. While that area is blank, the built-in defaul
 flash-armbian-t6.sh          host: build loader + flash eMMC in Maskrom
 board/migrate-to-nvme.sh     board: clone system to NVMe, install hook
 board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd)
+board/apply-boot-hook.sh     board: re-apply hook to NVMe + eMMC boot.cmd
 board/sshd_config.d/         sshd key-only drop-in
+netboot/                     proxyDHCP + TFTP container for PXE / EFI netboot tests
 ```
 
 Images, loader binaries and downloads are not committed (see `.gitignore`).

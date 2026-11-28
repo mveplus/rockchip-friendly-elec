@@ -1,3 +1,5 @@
 *.img
 *.img.xz
 *.bin
+netboot/tftp/arm64/
+netboot/tftp/armbian/
