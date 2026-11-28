@@ -367,6 +367,32 @@ Unknown kernel command line parameters "netboot=pxe-uboot" ...
 - Recovery if a future SPI U-Boot fails: Maskrom (hold MASK, power on), `upgrade_tool DB rk3588_loader_v1.24.114.bin`,
   then erase the SPI. The board falls back to the eMMC U-Boot.
 
+## 11. Boot chain inventory (verified 2026-11-28)
+
+Every place the board can boot from or read boot data from, checked by content and checksum rather than assumed.
+
+| Stage | Location | Contents | Evidence |
+|---|---|---|---|
+| Boot ROM order | RK3588 mask ROM | **SPI NOR → eMMC → SD**, else Maskrom | SoC behaviour |
+| **Bootloader (active)** | **SPI NOR** `mtd0` 0..3.5 MiB | our U-Boot v2026.07 Armbian rebuild + `r8125phy` patch (SPL+TPL/DDR v1.20+BL31 v1.48+U-Boot) | read-back sha256 `3bb80ff2…` = `u-boot/build-on-t6.sh` output; log `Trying to boot from SPI`; Linux `/proc/device-tree/chosen/u-boot,version` = `…-r8125phy+` |
+| Bootloader (fallback, unused) | eMMC raw, sector 64 → ~11.7 MiB | Armbian `linux-u-boot-friendlyelec-rk3588-vendor 26.11.3`, unpatched | sha256 `59c52441…` = package `u-boot-rockchip.bin` |
+| eMMC hardware boot partitions | `mmcblk0boot0` / `boot1` (4 MiB each) | empty | 0 non-blank bytes |
+| SD card | `mmc1` | none inserted | no `mmcblk1` |
+| NVMe raw area | before p1 (sectors 34–32767) | empty (stale EFI/GRUB from the old install was zeroed) | 0 non-zero bytes; the boot ROM cannot boot NVMe anyway |
+| U-Boot environment | SPI NOR @ `0xC00000`, 128 KiB | **blank**, so built-in defaults are used (`Loading Environment from nowhere`) | Armbian patch 0005: T6 env = `ENVL_SPI_FLASH`; patch 0007: fall back to `ENVL_NOWHERE` when SPI env is invalid. eMMC @12 MiB also blank |
+| Device tree selection (SPL) | FIT inside the SPI image | `config-8` = `rk3588-nanopc-t6` (board detected via ADC, `nanopi6_model=t6`) | log `Checking hash(es) for config config-8`, `Model: FriendlyElec NanoPC-T6` |
+| Boot order (U-Boot) | built-in default | `boot_targets=mmc1 nvme mmc0 scsi usb pxe dhcp spi`, `bootcmd=bootflow scan -lb` | `printenv` |
+| Boot script | **NVMe** `nvme0n1p1:/boot/boot.scr` | Armbian `boot.cmd` + our hook (netboot test / NVMe-primary) | log `Boot script loaded from nvme 0:1` |
+| Kernel / initrd / DTB | NVMe `/boot` | `vmlinuz-6.1.172-vendor-rk35xx`, `uInitrd`, `dtb/rockchip/rk3588-nanopc-t6.dtb` (`fdtfile` from U-Boot) | boot log `bytes read` from nvme |
+| Root filesystem | **NVMe** `nvme0n1p1` ext4 `armbi_nvme` | Armbian trixie (main system) | cmdline `root=UUID=ac9633df…`; `findmnt /` |
+| Second system (fallback) | eMMC `mmcblk0p1` ext4 `armbi_root` | Armbian trixie (original flash), same hook | bootable if the NVMe is missing |
+| Network boot (optional) | Pi 5 `netboot-pxe` (proxyDHCP+TFTP), router DHCP | `pxelinux.cfg/default`, kernel/initrd/DTB, iPXE builds | armed only by `/boot/netboot.env` on the NVMe |
+
+Consequences:
+- Removing or erasing the **SPI** image returns the board to the eMMC U-Boot (unpatched NIC driver, same boot flow).
+- The first `saveenv` will create the environment in SPI at 12 MiB. From then on it overrides the built-in defaults (including `boot_targets`).
+  To return to defaults: `sudo flash_erase /dev/mtd0 0xC00000 32` from Linux (32 × 4 KiB = 128 KiB).
+
 ## Open issues / next steps
 
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
