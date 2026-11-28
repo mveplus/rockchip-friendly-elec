@@ -4,25 +4,35 @@
 # Mirrors Armbian package linux-u-boot-friendlyelec-rk3588-vendor 26.11.3 (same tag, patches,
 # .config, BL31 v1.48 and DDR v1.20_20250926 blobs), plus u-boot/patches/*.patch from this repo.
 set -euo pipefail
+# Pinned inputs (release t6-u-boot-2026.07-r8125phy-env.1)
+UBOOT_COMMIT=ece349ade2973e220f524ce59e59711cc919263f            # v2026.07
+ARMBIAN_BUILD_COMMIT=dff8ebe2f9bda19fe3f042f8d7563350602968cd    # armbian/build
+RKBIN_COMMIT=98f106532c684c1741c10d027566bfd3662a4698            # armbian/rkbin
+BL31_SHA256=ff717807d873ce95e5463ac29e0b5f081f8c5956d57f40376a1a3fe0fb93accf
+DDR_SHA256=4986b4711fee4a32f716fcf6e3491291f43193ded98caff7cff3e2f081b506e6
 PATCHES=${PATCHES:-$(cd "$(dirname "$0")" && pwd)/patches}
 W=~/build; mkdir -p $W/out; cd $W
 sudo apt-get install -y -qq git build-essential bc bison flex libssl-dev libgnutls28-dev uuid-dev \
   python3-dev python3-setuptools python3-pyelftools python3-cryptography swig device-tree-compiler
 [ -d u-boot ] || git clone -q --depth 1 -b v2026.07 https://github.com/u-boot/u-boot.git u-boot
-[ -d armbian-build ] || { git clone -q --depth 1 --filter=blob:none --sparse https://github.com/armbian/build.git armbian-build
+[ -d armbian-build ] || { git clone -q --filter=blob:none --sparse https://github.com/armbian/build.git armbian-build
   git -C armbian-build sparse-checkout set patch/u-boot/v2026.07; }
-[ -d rkbin ] || { git clone -q --depth 1 --filter=blob:none --sparse https://github.com/armbian/rkbin.git rkbin
+git -C armbian-build fetch -q --depth 1 origin $ARMBIAN_BUILD_COMMIT && git -C armbian-build checkout -q $ARMBIAN_BUILD_COMMIT
+[ -d rkbin ] || { git clone -q --filter=blob:none --sparse https://github.com/armbian/rkbin.git rkbin
   git -C rkbin sparse-checkout set rk35; }
+git -C rkbin fetch -q --depth 1 origin $RKBIN_COMMIT && git -C rkbin checkout -q $RKBIN_COMMIT
+echo "$BL31_SHA256  rkbin/rk35/rk3588_bl31_v1.48.elf" | sha256sum -c -
+echo "$DDR_SHA256  rkbin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin" | sha256sum -c -
 cd u-boot
-git checkout -q -f -B t6-build v2026.07 2>/dev/null || git checkout -q -f -B t6-build ece349ade2973e220f524ce59e59711cc919263f
+git checkout -q -f -B t6-build $UBOOT_COMMIT
 git clean -qfdx
 P=$W/armbian-build/patch/u-boot/v2026.07
 cp -r $P/defconfig/. configs/; cp -r $P/dt_upstream_rockchip/. dts/upstream/src/arm64/rockchip/; cp -r $P/dt_uboot/. arch/arm/dts/
 for p in $(ls $P/*.patch | sort) $(ls $P/board_friendlyelec-rk3588/*.patch | sort) $(ls "$PATCHES"/*.patch | sort); do
   patch -p1 -s --no-backup-if-mismatch < "$p"; echo "applied $(basename "$p")"
 done
-cp /usr/lib/linux-u-boot-vendor-friendlyelec-rk3588/u-boot-config-target-1 .config
-sed -i 's/^CONFIG_LOCALVERSION="\(.*\)"/CONFIG_LOCALVERSION="\1-r8125phy"/' .config
+cp "$(dirname "$PATCHES")/armbian-26.11.3-friendlyelec-rk3588.config" .config   # Armbian 26.11.3 package .config
+sed -i 's/^CONFIG_LOCALVERSION="\(.*\)"/CONFIG_LOCALVERSION="\1-r8125phy-env"/' .config
 make -s olddefconfig
 R=$W/rkbin/rk35
 make -s -j"$(nproc)" BL31=$R/rk3588_bl31_v1.48.elf ROCKCHIP_TPL=$R/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin

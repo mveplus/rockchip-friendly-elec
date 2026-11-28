@@ -1,0 +1,88 @@
+From fca6511df6ed6f6ce9fd00d2de4c63652d921f12 Mon Sep 17 00:00:00 2001
+From: NanoPC-T6 bring-up <noreply@localhost>
+Date: Sat, 28 Nov 2026 17:17:46 +0000
+Subject: [PATCH] board: nanopi6-series: honour saved environment on the T6
+
+Two problems kept a saved environment (saveenv / fw_setenv) from ever
+taking effect on the NanoPC-T6:
+
+- env_get_location() only selects SPI flash once the board model is known,
+  but the model comes from an ADC reading that is not available when the
+  environment is loaded, so it always chose ENVL_NOWHERE. Also try SPI
+  flash when the model is still unknown; prio 1 keeps falling back to the
+  compiled-in defaults when there is no valid environment.
+- rk_board_late_init() unconditionally overwrote boot_targets and fdtfile.
+  Only apply these board defaults when running on the default environment.
+
+Tested on FriendlyElec NanoPC-T6 (W25Q128FW SPI NOR): environment written with
+fw_setenv loads ("Loading Environment from SPIFlash"), and a saved
+boot_targets selects the boot device. Blank SPI env still falls back to
+the compiled-in defaults.
+---
+ .../nanopi6-series-rk3588s.c                  | 32 ++++++++++++++++---
+ 1 file changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/board/friendlyelec/nanopi6-series-rk3588s/nanopi6-series-rk3588s.c b/board/friendlyelec/nanopi6-series-rk3588s/nanopi6-series-rk3588s.c
+index fcfc8f95..715b96ba 100644
+--- a/board/friendlyelec/nanopi6-series-rk3588s/nanopi6-series-rk3588s.c
++++ b/board/friendlyelec/nanopi6-series-rk3588s/nanopi6-series-rk3588s.c
+@@ -106,7 +106,13 @@ enum env_location env_get_location(enum env_operation op, int prio)
+ 	 * (ENVL_NOWHERE) when SPI flash has nothing valid, same as every
+ 	 * other board in this family already does at prio 0.
+ 	 */
+-	if (is_t6(model))
++	/*
++	 * The board model comes from an ADC reading, which is not available yet
++	 * when the environment is loaded, so model is usually NULL here. Try SPI
++	 * flash then as well: with no SPI NOR or no valid env there, prio 1 falls
++	 * back to the compiled-in defaults exactly as for a T6 with a blank env.
++	 */
++	if (is_t6(model) || !model)
+ 		return prio == 0 ? ENVL_SPI_FLASH : prio == 1 ? ENVL_NOWHERE : ENVL_UNKNOWN;
+ 
+ 	return prio == 0 ? ENVL_NOWHERE : ENVL_UNKNOWN;
+@@ -172,6 +178,16 @@ void spl_board_init(void)
+ {
+ }
+ 
++// True when a valid environment was loaded from storage (not the defaults).
++static bool env_from_storage(void)
++{
++#if CONFIG_IS_ENABLED(ENV_SUPPORT)
++	return gd->env_valid == ENV_VALID;
++#else
++	return false;
++#endif
++}
++
+ // Set some board-specific environment variables based on the detected model and boot source.
+ // Used to set kernel FDT file name, bootargs, and boot order for the board.
+ int rk_board_late_init(void)
+@@ -185,13 +201,21 @@ int rk_board_late_init(void)
+ 		boot_targets = "mmc1 nvme mmc0 scsi usb pxe dhcp spi";
+ 	else
+ 		boot_targets = "mmc0 nvme mmc1 scsi usb pxe dhcp spi";
+-	env_set("boot_targets", boot_targets);
+-
+ 	env_set("extraboardargs", model ? model->cmdline_arg : NULL);
+ 
+ 	// Set the FDT file name for the board model, if not detected use R6S.
+ 	fdtfile = model ? model->fdtfile : "rockchip/rk3588s-nanopi-r6s.dtb";
+-	env_set("fdtfile", fdtfile);
++
++	/*
++	 * Only apply the board defaults when running on the compiled-in
++	 * environment. A valid saved environment (saveenv / fw_setenv) keeps
++	 * its own boot order and FDT file, which were otherwise overwritten
++	 * here on every boot.
++	 */
++	if (!env_from_storage() || !env_get("boot_targets"))
++		env_set("boot_targets", boot_targets);
++	if (!env_from_storage() || !env_get("fdtfile"))
++		env_set("fdtfile", fdtfile);
+ 
+ 	return 0;
+ }
+-- 
+2.47.3
+

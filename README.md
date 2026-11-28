@@ -393,6 +393,40 @@ Consequences:
 - The first `saveenv` will create the environment in SPI at 12 MiB. From then on it overrides the built-in defaults (including `boot_targets`).
   To return to defaults: `sudo flash_erase /dev/mtd0 0xC00000 32` from Linux (32 × 4 KiB = 128 KiB).
 
+## 12. Saved boot order (U-Boot environment in SPI NOR)
+
+Armbian's T6 board code stores the environment in SPI NOR at `0xC00000` (patch 0005), but two things stopped a saved
+environment from ever working: `env_get_location()` needs the board model (an ADC reading) that is not available yet when the
+environment is loaded, so it always chose `nowhere`; and `rk_board_late_init()` overwrote `boot_targets`/`fdtfile` on every boot.
+[`u-boot/patches/0002-…honour-saved-environment…`](u-boot/patches/) fixes both.
+
+Set up once from Linux (`libubootenv-tool`, config [`board/fw_env.config`](board/fw_env.config) → `/etc/fw_env.config`).
+Because the SPI env was blank, the first write used the full environment captured from U-Boot's `printenv` as defaults
+(`saveenv` at the prompt cannot create the first copy: with no valid env, U-Boot treats `nowhere` as the load location):
+
+```
+sudo fw_setenv -f env-default.txt boot_targets "nvme mmc0 mmc1 pxe"
+sudo fw_printenv boot_targets
+```
+
+Verified on the board:
+
+```
+Loading Environment from SPIFlash... SF: Detected w25q128fw with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+Scanning bootdev 'nvme#0.blk#1.bootdev':          # boot_targets=nvme mmc0 mmc1 pxe
+```
+
+With `boot_targets="mmc0 nvme mmc1 pxe"` U-Boot scans the eMMC first, runs its `boot.scr`, and the hook hands over to the NVMe, as expected.
+Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the env to return to the built-in defaults:
+`sudo flash_erase /dev/mtd0 0xC00000 32`.
+
+## 13. Published binaries
+
+GitHub release **`t6-u-boot-2026.07-r8125phy-env.1`**: the exact SPI image running on the test board, the eMMC/SD image from
+the same tree, both patches, the final `.config`, `fw_env.config`, `BUILDINFO.txt` (every input pinned by commit and sha256)
+and `SHA256SUMS` / `SHA512SUMS`. [`u-boot/build-on-t6.sh`](u-boot/build-on-t6.sh) rebuilds it from the pinned inputs.
+The build embeds a timestamp, so rebuilt hashes differ.
+
 ## Open issues / next steps
 
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
@@ -400,9 +434,8 @@ Consequences:
   device tree used by this image.
 - **EFI netboot with iPXE:** debug why iPXE's SNP builds return `EFI_INVALID_PARAMETER` under U-Boot's EFI (iPXE debug build).
   Alternative: boot the kernel's EFI stub directly via `bootefi` (no iPXE).
-- **Persist the boot order:** `Loading Environment from nowhere` even from SPI. Check Armbian patches 0005/0007 (T6 env location)
-  before relying on `saveenv`.
-- **Upstream the rtl8169 patch** to U-Boot (and to Armbian).
+- **Upstream the patches** to U-Boot (rtl8169) and Armbian (both). For 0002, check the other nanopi6-series boards,
+  which now also try SPI env first.
 
 ## Gotchas hit along the way
 
