@@ -424,7 +424,8 @@ Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the en
 
 GitHub release **`t6-u-boot-2026.07-r8125phy-env.1`**: the exact SPI image running on the test board, the eMMC/SD image from
 the same tree, both patches, the final `.config`, `fw_env.config`, `BUILDINFO.txt` (every input pinned by commit and sha256)
-and `SHA256SUMS` / `SHA512SUMS`. [`u-boot/build-on-t6.sh`](u-boot/build-on-t6.sh) rebuilds it from the pinned inputs.
+and `SHA256SUMS` / `SHA512SUMS`, both GPG-signed (`*.asc`, key `41E0 584E 6600 9F77 7118 522B 2EFD E786 19DA 6B85`,
+public key at https://github.com/mveplus.gpg). [`u-boot/build-on-t6.sh`](u-boot/build-on-t6.sh) rebuilds it from the pinned inputs.
 The build embeds a timestamp, so rebuilt hashes differ.
 
 ## Open issues / next steps
