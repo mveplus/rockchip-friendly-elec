@@ -77,3 +77,17 @@ iPXE initialising devices...
 iPXE 2.0.0+ (g21f9c) -- Open Source Network Boot Firmware -- https://ipxe.org
 Features: DNS HTTP HTTPS iSCSI TFTP VLAN SRP AoE EFI Menu
 Press Ctrl-B for the iPXE command line...DDR b8ce94f14b cym 25/09/26-15:48.05,fwver: v1.20
+
+## 4. Patched U-Boot from SPI NOR: PXE boot with the driver fix only (no script workaround)
+U-Boot SPL 2026.07_armbian-2026.07-Sece3-P196e-Hc922-V9adf-Bd800-R448a-r8125phy+ (Nov 28 2026 - 16:55:49 +0000)
+Trying to boot from SPI
+## Checking hash(es) for config config-8 ... OK
+netboot: mode=pxe server=10.37.22.2
+eth_rtl8169: RTL8125 PHY was powered down, powering up
+DHCP client bound to address 10.37.23.13 (28 ms)
+Retrieving file: pxelinux.cfg/default-arm-rk3588-nanopi6-series-rk3588s
+
+## 5. EFI path with iPXE snp.efi (built from iPXE 21f9cda)
+Booting /arm64\snp.efi
+## Application failed, r = 2
+netboot: failed, continuing with local boot

@@ -8,7 +8,8 @@ reboot or after a cold boot, so the port never gets link in U-Boot and no
 packet leaves the board. Clear BMCR_PDOWN via the PHY OCP window, restart
 autonegotiation and wait up to 4 s for link whenever the NIC is started.
 
-Target: FriendlyElec NanoPC-T6 (2x RTL8125BG). Not yet tested on hardware.
+Tested on FriendlyElec NanoPC-T6 (2x RTL8125BG) from SPI NOR: the PHY is found
+powered down after a Linux reboot, gets link, and DHCP + TFTP + pxe boot work.
 ---
  drivers/net/rtl8169.c | 75 +++++++++++++++++++++++++++++++++++++++++++
  1 file changed, 75 insertions(+)

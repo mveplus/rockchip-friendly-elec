@@ -324,21 +324,59 @@ occasionally stalls, and re-plugging its USB fixes it.
 The hook now powers up both PHYs before `dhcp` (fixed BAR addresses, overridable with `netboot_phy_regs` in `netboot.env`).
 **Automatic PXE boot from the hook is verified.** Serial excerpts: [`docs/serial-console-excerpts.log`](docs/serial-console-excerpts.log).
 
-### Proper fix (next)
+### Proper fix: patched U-Boot in SPI NOR (done)
 
-Patch `drivers/net/rtl8169.c` so that for the RTL8125 it clears BMCR power-down (and restarts autonegotiation) every time the
-NIC is started, as Linux's `r8169` driver does. Build U-Boot v2026.07 + patch, write it to the **SPI NOR**. The boot ROM then loads
-it first, and the eMMC copy stays as fallback. That fixes PXE, EFI/iPXE (`snponly`) and `pxe`/`dhcp` in `boot_targets` without the
-script workaround, and the boot order can then be persisted with `saveenv` (env in SPI at `0xC00000`).
+[`u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch`](u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch):
+in `rtl8169_eth_start()`, for device `0x8125`, read BMCR through the PHY OCP window. If `BMCR_PDOWN` is set, clear it, enable and
+restart autonegotiation, then wait up to 4 s for link (BMSR read twice, latched-low).
+
+[`u-boot/build-on-t6.sh`](u-boot/build-on-t6.sh) rebuilds Armbian's U-Boot **natively on the T6** (~1 min, 8 cores):
+same tag (`v2026.07`, `ece349ad`), the same 14 Armbian patches (root + `board_friendlyelec-rk3588`) and DT overlays, Armbian's exact
+`.config`, the same compiler (Debian GCC 14.2.0-19), BL31 `rk3588_bl31_v1.48.elf` and DDR `..._v1.20_20250926.bin`, plus our patch.
+Version tag: `-r8125phy`.
+
+Written to SPI from Linux:
+
+```
+sudo dd if=/dev/mtd0 of=spi-backup-before.bin bs=1M      # backup (was all blank)
+sudo flashcp -v u-boot-rockchip-spi.bin /dev/mtd0         # erase + write + verify
+# read-back sha256 == file sha256; env area at 12 MiB untouched
+```
+
+Result:
+
+```
+U-Boot SPL 2026.07_armbian-...-r8125phy+ (Nov 28 2026 - 16:55:49 +0000)
+Trying to boot from SPI
+U-Boot 2026.07_armbian-...-r8125phy+ ...
+...
+netboot: mode=pxe server=10.37.22.2
+eth_rtl8169: RTL8125 PHY was powered down, powering up
+DHCP client bound to address 10.37.23.13 (28 ms)
+Bytes transferred = 47108608 ...            # kernel, initrd, DTB over TFTP
+Starting kernel ...
+Unknown kernel command line parameters "netboot=pxe-uboot" ...
+```
+
+- The boot ROM now loads U-Boot from **SPI**. The eMMC copy is still there as fallback (erase SPI to return to it).
+- **PXE boot works with no script workaround.** The hook's manual PHY write is now opt-in (`netboot_phy_regs`, for unpatched U-Boot).
+- **EFI path:** U-Boot downloads and starts EFI applications fine (the full `ipxe.efi` banner shows). iPXE's SNP builds
+  (`snponly.efi` from boot.ipxe.org, and `snp.efi` built from iPXE `21f9cda`) both exit immediately with
+  `## Application failed, r = 2` (`EFI_INVALID_PARAMETER`) before printing anything. The full `ipxe.efi` starts but hangs in its own
+  Realtek driver. So the remaining work is iPXE ↔ U-Boot EFI interop, not the NIC.
+- Recovery if a future SPI U-Boot fails: Maskrom (hold MASK, power on), `upgrade_tool DB rk3588_loader_v1.24.114.bin`,
+  then erase the SPI. The board falls back to the eMMC U-Boot.
 
 ## Open issues / next steps
 
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
   (Intel, over USB) works, so the mini-PCIe slot on the 2301 board is probably not enabled in the
   device tree used by this image.
-- **Optional: U-Boot to SPI NOR.** Writing `u-boot-rockchip-spi.bin` to `/dev/mtd0` would make the boot ROM
-  load U-Boot from SPI, so the NVMe stays bootable even if the eMMC is wiped. A bad SPI image is recoverable
-  via Maskrom (hold MASK, erase SPI over USB).
+- **EFI netboot with iPXE:** debug why iPXE's SNP builds return `EFI_INVALID_PARAMETER` under U-Boot's EFI (iPXE debug build).
+  Alternative: boot the kernel's EFI stub directly via `bootefi` (no iPXE).
+- **Persist the boot order:** `Loading Environment from nowhere` even from SPI. Check Armbian patches 0005/0007 (T6 env location)
+  before relying on `saveenv`.
+- **Upstream the rtl8169 patch** to U-Boot (and to Armbian).
 
 ## Gotchas hit along the way
 
@@ -357,6 +395,7 @@ tools/serial-console.py      host: 1.5 Mbaud serial logger / U-Boot command send
 docs/serial-console-excerpts.log  key serial console captures
 board/sshd_config.d/         sshd key-only drop-in
 netboot/                     proxyDHCP + TFTP container for PXE / EFI netboot tests
+u-boot/                      RTL8125 PHY patch + native T6 build script (SPI U-Boot)
 ```
 
 Images, loader binaries and downloads are not committed (see `.gitignore`).
