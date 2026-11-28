@@ -6,6 +6,8 @@ SSD while keeping the eMMC as an automatic fallback.
 
 Everything here was done on 2026-11-28 and is reproducible with the scripts in this repo.
 
+**Boot flow diagrams** (before/after the two U-Boot patches): [docs/boot-flow.md](docs/boot-flow.md)
+
 ## Hardware
 
 | Item | Detail |
@@ -453,6 +455,7 @@ board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd)
 board/apply-boot-hook.sh     board: re-apply hook to NVMe + eMMC boot.cmd
 tools/serial-console.py      host: 1.5 Mbaud serial logger / U-Boot command sender
 docs/serial-console-excerpts.log  key serial console captures
+docs/boot-flow.md            boot chain flowcharts, before/after patches 0001 + 0002
 board/sshd_config.d/         sshd key-only drop-in
 netboot/                     proxyDHCP + TFTP container for PXE / EFI netboot tests
 u-boot/                      RTL8125 PHY patch + native T6 build script (SPI U-Boot)
