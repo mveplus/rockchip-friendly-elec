@@ -1,0 +1,248 @@
+# NanoPC-T6: Armbian over USB (Maskrom), NVMe-primary boot
+
+Notes and scripts from bringing up a FriendlyElec **NanoPC-T6** from a Linux (Fedora) host
+over USB: flashing Armbian Debian 13 to the eMMC in Maskrom mode, then moving the running system to an NVMe
+SSD while keeping the eMMC as an automatic fallback.
+
+Everything here was done on 2026-11-28 and is reproducible with the scripts in this repo.
+
+## Hardware
+
+| Item | Detail |
+|---|---|
+| Board | FriendlyElec NanoPC-T6, PCB rev **2301** (the original T6, not the LTS 2310) |
+| SoC | Rockchip RK3588 |
+| RAM | 16 GB LPDDR4X |
+| eMMC | 256 GB FORESEE FEMDNN256G (230.5 GiB usable) |
+| SPI NOR | 16 MB (`/dev/mtd0`, partition name `loader`), shipped **blank** |
+| NVMe | WD Black SN750 500 GB (M.2 M-key, PCIe 3.0 x4) |
+| Ethernet | 2× Realtek RTL8125 2.5 GbE (`lan1`, `lan2`) |
+| Wi-Fi/BT | mini-PCIe Wi-Fi 6E + BT 5.3 card (MPE-AXE3000H, Intel AX210-class). BT is detected over USB; Wi-Fi is **not yet** detected on PCIe (see Open issues). |
+
+## 1. Identify the board over USB
+
+Connected with a USB-C cable to the T6's USB-C port while it was in Maskrom (hold **MASK**, power on, release after ~3 s).
+
+```
+$ lsusb
+Bus 003 Device 012: ID 2207:350b Fuzhou Rockchip Electronics Company
+```
+
+`2207:350b` is the RK3588 boot ROM in Maskrom (vendor-specific class, `bcdDevice 1.00`, no strings).
+Rockchip's Linux `upgrade_tool` (v2.17) sees it:
+
+```
+$ upgrade_tool LD
+List of rockusb connected(1)
+DevNo=1	Vid=0x2207,Pid=0x350b,LocationID=35324	Mode=Maskrom	SerialNo=
+```
+
+## 2. Choose and verify an image
+
+Picked **Armbian 26.11.3, Debian 13 (trixie), vendor kernel 6.1.172, minimal (CLI)** for `nanopct6`.
+The vendor (Rockchip BSP) kernel has the most complete RK3588 support (GPU, VPU, NPU, HDMI-in);
+the alternative is the `current` mainline kernel (6.18.x).
+
+```
+https://dl.armbian.com/nanopct6/Trixie_vendor_minimal
+  -> Armbian_26.11.3_Friendlyelec-rk3588_trixie_vendor_6.1.172_minimal.img.xz  (346 MB, 2.0 GB raw)
+```
+
+Verification:
+
+```
+$ sha256sum -c Armbian_26.11.3_..._minimal.img.xz.sha
+Armbian_26.11.3_Friendlyelec-rk3588_trixie_vendor_6.1.172_minimal.img.xz: OK
+
+$ gpg --keyserver hkps://keyserver.ubuntu.com --recv-keys DF00FAF1C577104B50BF1D0093D6889F9F0E78D5
+$ gpg --verify ...img.xz.asc ...img.xz
+gpg: Good signature from "Igor Pecovnik <igor@armbian.com>"
+Primary key fingerprint: DF00 FAF1 C577 104B 50BF  1D00 93D6 889F 9F0E 78D5
+```
+
+Other images considered (FriendlyElec official): Debian 13 core / GNOME images and
+FriendlyWrt from FriendlyElec's download area, with kernel 6.1.y. They are distributed via Google Drive / OneDrive,
+so Armbian's direct, signed downloads were used instead.
+
+## 3. Build the Maskrom USB loader
+
+Maskrom needs a small loader (DDR init + usbplug) pushed over USB before it can write storage.
+It is built from Rockchip's official [rkbin](https://github.com/rockchip-linux/rkbin) blobs:
+
+```
+rkbin/RKBOOT/RK3588MINIALL.ini
+rkbin/bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin
+rkbin/bin/rk35/rk3588_usbplug_v1.11.bin
+rkbin/bin/rk35/rk3588_spl_v1.14.bin
+rkbin/tools/boot_merger
+
+$ ./tools/boot_merger RKBOOT/RK3588MINIALL.ini
+********boot_merger ver 1.38********
+Info:Pack loader ok.
+-> rk3588_loader_v1.24.114.bin (575936 bytes)
+```
+
+## 4. Flash the eMMC
+
+[`flash-armbian-t6.sh`](flash-armbian-t6.sh) builds the loader if missing, checks the board is in Maskrom,
+asks for confirmation, then runs:
+
+```
+upgrade_tool DB rk3588_loader_v1.24.114.bin   # load loader into RAM
+upgrade_tool WL 0 <image>.img                 # write raw image at LBA 0 of eMMC
+upgrade_tool RD                               # reset
+```
+
+First attempt: the prompt only accepted a lowercase `y`, so an uppercase `Y` silently aborted
+(nothing was written). The script was fixed to accept `y`/`Y` and to say "Aborted, nothing written."
+
+```
+$ ./flash-armbian-t6.sh
+********boot_merger ver 1.38********
+Info:Pack loader ok.
+-rw-r--r--. 1 mtl mtl 575936 Nov 28 14:31 .../rkbin/rk3588_loader_v1.24.114.bin
+List of rockusb connected(1)
+DevNo=1    Vid=0x2207,Pid=0x350b,LocationID=35324    Mode=Maskrom    SerialNo=
+Flash Armbian_26.11.3_Friendlyelec-rk3588_trixie_vendor_6.1.172_minimal.img to eMMC (erases everything)? [y/N] Y
+$                                   # <- exit 1, aborted (bug, fixed)
+```
+
+Successful run:
+
+```
+$ ./flash-armbian-t6.sh
+-rw-r--r--. 1 mtl mtl 575936 Nov 28 14:31 /home/mtl/Downloads/nanopc-t6-armbian/rkbin/rk3588_loader_v1.24.114.bin
+List of rockusb connected(1)
+DevNo=1    Vid=0x2207,Pid=0x350b,LocationID=35324    Mode=Maskrom    SerialNo=
+Flash Armbian_26.11.3_Friendlyelec-rk3588_trixie_vendor_6.1.172_minimal.img to eMMC (erases everything)? [y/N] Y
+Download boot ok.
+Start to write Armbian_26.11.3_Friendlyelec-rk3588_trixie_vendor_6.1.172_minimal.img at 0x0...
+Write LBA from file (100%)
+Reset Device OK.
+Done. Board is rebooting into Armbian (default login: root / 1234, forced change on first login).
+```
+
+First boot: Armbian's first-login wizard (on HDMI console) created the root password and a regular user.
+
+```
+$ uname -r
+6.1.172-vendor-rk35xx
+$ tr -d '\0' < /proc/device-tree/model
+FriendlyElec NanoPC-T6
+$ lsblk -d -o NAME,SIZE,MODEL
+mtdblock0       16M
+mmcblk0      230.5G
+nvme0n1      465.8G WDS500G3X0C-00SJG0
+```
+
+## 5. SSH hardening
+
+- User's public keys added to `~/.ssh/authorized_keys` (keys are **not** in this repo).
+- Password login disabled with a drop-in, [`board/sshd_config.d/10-key-only.conf`](board/sshd_config.d/10-key-only.conf):
+
+```
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+```
+
+Note: Debian's `sshd_config` has `Include /etc/ssh/sshd_config.d/*.conf` at the top and **the first value wins**,
+so a drop-in overrides the main file, including making it *less* strict. Armbian ships `PermitRootLogin no`;
+keep it that way in the drop-in.
+
+Verified with `sshd -T`, and a password-only login attempt returns `Permission denied (publickey)`.
+
+## 6. Where the bootloader lives
+
+The RK3588 boot ROM looks for a bootloader in this order: **SPI NOR → eMMC → SD card**, otherwise Maskrom.
+
+The SPI NOR on this board is **blank** (first MiB is all `0x00`/`0xFF`), so the boot ROM loads U-Boot
+from the eMMC. The Armbian image carries it in the raw area before the first partition:
+
+| eMMC offset | Contents |
+|---|---|
+| sector 64 (32 KiB) | `idbloader`: DDR init + SPL (starts with Rockchip `RKNS` magic) |
+| sector 16384 (8 MiB) | `u-boot.itb`: TF-A (BL31) + U-Boot proper |
+| sector 32768 (16 MiB) | partition 1: Armbian root filesystem (ext4) |
+
+Checked on the board: the raw eMMC area from sector 64 is byte-identical to
+`/usr/lib/linux-u-boot-vendor-friendlyelec-rk3588/u-boot-rockchip.bin` from package
+`linux-u-boot-friendlyelec-rk3588-vendor 26.11.3`.
+
+| | |
+|---|---|
+| U-Boot | mainline **v2026.07** (git `ece349ade297`), Armbian patches `board_friendlyelec-rk3588` |
+| Default `boot_targets` | `mmc1 mmc0 nvme scsi usb pxe dhcp spi` (SD, eMMC, then NVMe) |
+| SPI image available | `u-boot-rockchip-spi.bin` (3.6 MB) in the same package, not written yet |
+| Newer via apt? | No, `26.11.3` is the current candidate |
+
+## 7. NVMe as primary, eMMC as fallback
+
+Because U-Boot checks the eMMC before NVMe, a bootable eMMC always wins. Instead of erasing the eMMC,
+a small hook is prepended to Armbian's `/boot/boot.cmd`:
+[`board/nvme-boot-hook.cmd`](board/nvme-boot-hook.cmd).
+
+- If `nvme 0:1` contains `/boot/.nvme-primary` and `/boot/boot.scr`, the hook switches
+  `devtype/devnum/prefix` to the NVMe and `source`s its boot script.
+- If the NVMe is missing or its boot fails, the variables are restored and the eMMC boots normally.
+- The same `boot.scr` is used on both devices; on the NVMe the hook is skipped (`devtype == nvme`).
+
+[`board/migrate-to-nvme.sh`](board/migrate-to-nvme.sh), run on the board as root:
+
+1. wipes `/dev/nvme0n1` (it previously held an unrelated EFI + `/boot` + LVM install),
+2. creates GPT with one partition at 16 MiB (type *Linux root (ARM-64)*), formats **ext4** (label `armbi_nvme`),
+3. `rsync -aAXHx / /mnt/nvme/`,
+4. points the copy's `/etc/fstab` and `/boot/armbianEnv.txt` (`rootdev=UUID=...`) at the NVMe UUID,
+5. creates `/boot/.nvme-primary` on the NVMe,
+6. prepends the hook to `boot.cmd` on both devices and rebuilds `boot.scr` with `mkimage`.
+
+Why ext4: U-Boot must read the kernel/initrd/DTB from the NVMe, and ext4 is its best-supported filesystem.
+F2FS is not readable by U-Boot. On an SSD with its own FTL, F2FS offers little over ext4. `fstrim.timer` is enabled
+by default for weekly TRIM.
+
+Result after reboot:
+
+```
+$ findmnt -no SOURCE,FSTYPE /
+/dev/nvme0n1p1 ext4
+$ cat /proc/cmdline
+root=UUID=ac9633df-... rootwait rootfstype=ext4 ... ubootpart= ...
+$ df -h /
+/dev/nvme0n1p1  458G  1.7G  433G   1% /
+```
+
+(`ubootpart=` is empty because the boot script was loaded from NVMe, not an mmc device.)
+
+### Operating notes
+
+- **Boot the eMMC system on purpose:** on the NVMe system, `sudo rm /boot/.nvme-primary` and reboot.
+  Re-create the file (`sudo touch /boot/.nvme-primary`) from the eMMC system to go back.
+- The two systems are independent: kernel/package updates on one do not touch the other.
+- If an Armbian update regenerates `/boot/boot.scr` on the **eMMC** (only when booted from eMMC), the hook is lost
+  and the eMMC becomes the default again. Re-apply the hook (step 6 of the script).
+
+## Open issues / next steps
+
+- **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
+  (Intel, over USB) works, so the mini-PCIe slot on the 2301 board is probably not enabled in the
+  device tree used by this image.
+- **Optional: U-Boot to SPI NOR.** Writing `u-boot-rockchip-spi.bin` to `/dev/mtd0` would make the boot ROM
+  load U-Boot from SPI, so the NVMe stays bootable even if the eMMC is wiped. A bad SPI image is recoverable
+  via Maskrom (hold MASK, erase SPI over USB).
+
+## Gotchas hit along the way
+
+- `upgrade_tool LD` works without root, but writing needs `sudo` (the USB node is `root:root 0664`).
+- A shell alias `sshpass='ssh -o ...'` on the host broke `sshpass` invocations: call `/usr/bin/sshpass` directly.
+- `/etc/fstab` on Armbian is tab-separated: `grep ' / '` does not match.
+
+## Repo layout
+
+```
+flash-armbian-t6.sh          host: build loader + flash eMMC in Maskrom
+board/migrate-to-nvme.sh     board: clone system to NVMe, install hook
+board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd)
+board/sshd_config.d/         sshd key-only drop-in
+```
+
+Images, loader binaries and downloads are not committed (see `.gitignore`).
