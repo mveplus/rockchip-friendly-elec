@@ -3,7 +3,7 @@
 # Uses boot.cmd.orig (Armbian's original, saved by migrate-to-nvme.sh) as the base.
 set -euo pipefail
 HOOK=${1:-/tmp/nvme-boot-hook.cmd}
-EMMC=/dev/mmcblk0p1; NVME=/dev/nvme0n1p1
+EMMC=/dev/mmcblk0p1; NVME=${NVME:-/dev/nvme0n1p2}   # NVMe root is p2 (p1 = ESP) since 2026-11-29
 mounts=()
 mp_for() { local dev=$1 mp; mp=$(findmnt -nro TARGET -S "$dev" | head -1 || true)
   if [[ -z $mp ]]; then mp=$(mktemp -d); mount "$dev" "$mp"; mounts+=("$mp"); fi; echo "$mp"; }

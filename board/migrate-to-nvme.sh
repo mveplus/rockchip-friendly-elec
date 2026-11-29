@@ -2,6 +2,8 @@
 # Run ON THE T6 as root. Clones the running eMMC Armbian onto the NVMe (ext4),
 # marks it primary, and installs the nvme-primary hook into both boot scripts.
 # eMMC stays a complete, bootable fallback. WIPES /dev/nvme0n1.
+# NOTE (2026-11-29): this creates the ORIGINAL one-partition layout (root = p1). The board now uses
+# p1 = ESP + p2 = root with GRUB (docs/boot-process.md); the hook expects nvme_root=0:2. Adjust before reuse.
 set -euo pipefail
 
 NV=/dev/nvme0n1

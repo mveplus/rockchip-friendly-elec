@@ -180,6 +180,11 @@ Checked on the board: the raw eMMC area from sector 64 is byte-identical to
 
 ## 7. NVMe as primary, eMMC as fallback
 
+> **Layout changed 2026-11-29:** the NVMe is now `p1` = 512 MiB EFI system partition, `p2` = root (same filesystem UUID),
+> and boots by default through **U-Boot UEFI → GRUB**. `boot.scr` on `p2` is the fallback. The eMMC→NVMe handover marker is
+> disabled (`/boot/.nvme-primary.disabled`), because `boot_targets` already lists the NVMe first. Details, test switch and
+> pitfalls: [docs/boot-process.md](docs/boot-process.md). The text below describes the original one-partition setup.
+
 Because U-Boot checks the eMMC before NVMe, a bootable eMMC always wins. Instead of erasing the eMMC,
 a small hook is prepended to Armbian's `/boot/boot.cmd`:
 [`board/nvme-boot-hook.cmd`](board/nvme-boot-hook.cmd).
@@ -436,9 +441,10 @@ Every place the board can boot from or read boot data from, checked by content a
 | U-Boot environment | SPI NOR @ `0xC00000`, 128 KiB | **blank**, so built-in defaults are used (`Loading Environment from nowhere`) | Armbian patch 0005: T6 env = `ENVL_SPI_FLASH`; patch 0007: fall back to `ENVL_NOWHERE` when SPI env is invalid. eMMC @12 MiB also blank |
 | Device tree selection (SPL) | FIT inside the SPI image | `config-8` = `rk3588-nanopc-t6` (board detected via ADC, `nanopi6_model=t6`) | log `Checking hash(es) for config config-8`, `Model: FriendlyElec NanoPC-T6` |
 | Boot order (U-Boot) | built-in default | `boot_targets=mmc1 nvme mmc0 scsi usb pxe dhcp spi`, `bootcmd=bootflow scan -lb` | `printenv` |
-| Boot script | **NVMe** `nvme0n1p1:/boot/boot.scr` | Armbian `boot.cmd` + our hook (netboot test / NVMe-primary) | log `Boot script loaded from nvme 0:1` |
+| EFI loader (since 2026-11-29) | **NVMe** `nvme0n1p1` FAT32 ESP: `EFI/BOOT/BOOTAA64.EFI` (GRUB 2.12), `ubootefi.var` | default path: bootstd `efi` method → GRUB → kernel EFI stub | log `Booting bootflow 'nvme…part_1' with efi`; cmdline `t6boot=efi-grub` |
+| Boot script | **NVMe** `nvme0n1p2:/boot/boot.scr` (was p1) | Armbian `boot.cmd` + our hook (netboot test / NVMe-primary) | log `Boot script loaded from nvme 0:1` |
 | Kernel / initrd / DTB | NVMe `/boot` | `vmlinuz-6.1.172-vendor-rk35xx`, `uInitrd`, `dtb/rockchip/rk3588-nanopc-t6.dtb` (`fdtfile` from U-Boot) | boot log `bytes read` from nvme |
-| Root filesystem | **NVMe** `nvme0n1p1` ext4 `armbi_nvme` | Armbian trixie (main system) | cmdline `root=UUID=ac9633df…`; `findmnt /` |
+| Root filesystem | **NVMe** `nvme0n1p2` (was p1) ext4 `armbi_nvme` | Armbian trixie (main system) | cmdline `root=UUID=ac9633df…`; `findmnt /` |
 | Second system (fallback) | eMMC `mmcblk0p1` ext4 `armbi_root` | Armbian trixie (original flash), same hook | bootable if the NVMe is missing |
 | Network boot (optional) | Pi 5 `netboot-pxe` (proxyDHCP+TFTP), router DHCP | `pxelinux.cfg/default`, kernel/initrd/DTB, iPXE builds | armed only by `/boot/netboot.env` on the NVMe |
 
@@ -539,7 +545,9 @@ pi-fleet's age-encrypted secrets are documented in the lambev-pro-tls repo, `doc
 ```
 flash-armbian-t6.sh          host: build loader + flash eMMC in Maskrom
 board/migrate-to-nvme.sh     board: clone system to NVMe, install hook
-board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd)
+board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd); NVMe root is nvme ${nvme_root}=0:2
+board/grub/                  GRUB on the ESP: kernel args + vendor-DTB snippet (/etc/default/grub.d, /etc/grub.d)
+docs/boot-process.md         how the board boots: ROM to Linux, boot methods, EFI/GRUB, test switch (draft)
 board/apply-boot-hook.sh     board: re-apply hook to NVMe + eMMC boot.cmd
 tools/serial-console.py      host: 1.5 Mbaud serial logger / U-Boot command sender
 tools/rpi5/t6-console.service  rpi5-ai: user service running the logger above

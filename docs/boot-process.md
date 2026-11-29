@@ -1,0 +1,191 @@
+# How the NanoPC-T6 boots
+
+> **Status: DRAFT (2026-11-29).** Lines marked *(to verify)* are from vendor documentation and haven't been checked on
+> this board yet. Everything else was observed on the serial console or read from the build config
+> (`~/build/u-boot/.config`, U-Boot v2026.07 + Armbian patches + this repo's 0001/0002).
+
+From power-on to Linux, in order:
+
+```
+Boot ROM (in the RK3588)
+  └─ idbloader: DDR init blob → U-Boot SPL                 SPI NOR 0x0
+       └─ FIT image: BL31 (TF-A) + U-Boot proper + DTB     SPI NOR 0x60000
+            └─ U-Boot: env (SPI 0xC00000) → bootcmd → bootstd
+                 ├─ default: efi method on NVMe ESP → GRUB → kernel EFI stub → Linux
+                 └─ fallback: script method on NVMe root → boot.scr + hook → booti → Linux
+```
+
+## 1. Boot ROM
+
+Mask ROM inside the SoC. It is read-only and can't be updated or broken. It looks for a valid *idbloader* on the boot
+media and copies it into the chip's internal SRAM, because DRAM doesn't work yet.
+
+- **SPI NOR comes before eMMC** (verified: with U-Boot in SPI, the eMMC copy is never used).
+- The full order is SPI NOR → eMMC → SD → USB *(to verify)*.
+- If no media holds a valid loader, the ROM waits on USB in **Maskrom** mode. `upgrade_tool DB rk3588_loader_*.bin` loads
+  a loader into RAM from a PC. Because the ROM can't be changed, this recovery path always works (README section 10, Recovery).
+
+## 2. idbloader: DDR init + U-Boot SPL
+
+Two programs packed into one Rockchip-format image:
+
+| Part | Log line | What it does | Source |
+|---|---|---|---|
+| DDR init | `DDR b8ce94f14b … fwver: v1.20`, `LPDDR4X, 2112MHz`, training output | trains the 16 GiB LPDDR4X, then returns to the ROM | Rockchip binary (`rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin`, rkbin, sha256 pinned) |
+| U-Boot SPL | `U-Boot SPL 2026.07_armbian-…-r8125phy-env+`, `Trying to boot from SPI` | minimal U-Boot, linked to run from DRAM (`SPL_TEXT_BASE=0x0`); loads and verifies the FIT image | built from source (`u-boot/build-on-t6.sh`) |
+
+## 3. FIT image: BL31, U-Boot, DTB
+
+SPL checks the sha256 of each part (`## Checking hash(es) for Image atf-1 … u-boot … fdt-8 … OK`) and jumps to BL31.
+
+- **BL31 = ARM Trusted Firmware (TF-A), EL3.** Stays resident after Linux boots. Provides:
+  - PSCI (CPU on/off, reboot, power-off): `psci: PSCIv1.1 detected in firmware`;
+  - SCMI clocks: `arm-scmi … 'rockchip:'`;
+  - DDR frequency scaling: `dfs DDR fsp_params…`.
+
+  It's Rockchip's closed binary `rk3588_bl31_v1.48.elf` (`BL31: v2.3()…fwver: v1.48`). Upstream TF-A also supports the
+  RK3588 *(not tried)*.
+- **BL32 / OP-TEE: not included.** BL31 prints `No OPTEE provided … SMC's destined for OPTEE will return SMC_UNK` and Linux
+  prints `optee: probe … failed`. Both are harmless; OP-TEE is only needed for secure-world services (fTPM, secure storage, DRM).
+- **U-Boot proper** at `CONFIG_TEXT_BASE=0x800000` (`Entry point address = 0x800000`), running at EL2 (Linux reports
+  `CPU: All CPU(s) started at EL2`).
+
+## 4. Where each part is stored
+
+| | SPI NOR (16 MiB, `/dev/mtd0`), used | eMMC (fallback copy) |
+|---|---|---|
+| idbloader | `0x0` | sector 64 (`0x8000`) |
+| FIT (BL31 + U-Boot + DTB) | `0x60000` (`SYS_SPI_U_BOOT_OFFS`) | sector `0x4000` = 8 MiB (`SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR`) |
+| U-Boot environment | `0xC00000`, 128 KiB (`ENV_OFFSET`, `ENV_SIZE`) | none |
+
+The SPI image (`u-boot-rockchip-spi.bin`) is 3.5 MiB. Written with `flashcp`; to go back to the eMMC loader, erase SPI (README section 10).
+
+## 5. U-Boot: environment, bootcmd, bootstd
+
+1. `Loading Environment from SPIFlash… OK`: the saved env, editable from Linux with `fw_printenv`/`fw_setenv` (patch 0002 makes it stick).
+2. `bootdelay=1`. A key press (or `serial-console.py`'s `.interrupt` flag) stops at the `=>` prompt.
+3. `bootcmd=pci enum; bootflow scan -lb`. `pci enum` must come first: U-Boot's EFI layer registers only network devices
+   that exist when it starts, and the RTL8125s are PCIe devices (README section 10, EFI netboot).
+4. **bootstd** (`bootflow scan`) first runs the *global* boot methods once, then walks `boot_targets` (`nvme mmc0 mmc1 pxe`)
+   and tries each boot method on each device. The first one that boots wins.
+
+### Boot methods compiled in
+
+`bootmeths` isn't set in the env, so all of these are active. Verified with `bootmeth list` (2026-11-29):
+
+```
+Order  Seq  Name                Description
+    0    0  extlinux            Extlinux boot from a block device
+    1    1  script              Script boot from a block device
+ glob    2  efi_mgr             EFI bootmgr flow
+    3    3  efi                 EFI boot from an .efi file
+    4    4  pxe                 PXE boot from a network device
+ glob    5  vbe_simple          VBE simple
+```
+
+| Method | Kind | Boots | On this board |
+|---|---|---|---|
+| `efi_mgr` | global, runs first | UEFI boot entries (`BootOrder`, `Boot####`) via U-Boot's UEFI layer | no entries yet: generates `Boot0000 'mmc 0'`, fails, moves on |
+| `vbe_simple` | global | Verified Boot for Embedded | not configured, does nothing |
+| `extlinux` | per partition | `extlinux/extlinux.conf` | not used |
+| `script` | per partition | `boot.scr` | fallback: Armbian `boot.scr` + hook on NVMe p2, then eMMC |
+| `efi` | per partition | `EFI/BOOT/BOOTAA64.EFI` (removable-media path) | **default: GRUB on the NVMe ESP** |
+| `pxe` | network | `pxelinux.cfg/…` over DHCP + TFTP | last in `boot_targets` |
+
+bootstd walks devices in `boot_targets` order, and on each device the partitions in number order, trying every method on
+each partition. On the NVMe, p1 (ESP) is tried first, and `efi` finds GRUB there before `script` ever looks at p2.
+
+**`efi_mgr` is not a separate program.** It's built into U-Boot (`CONFIG_BOOTMETH_EFI_BOOTMGR=y`): U-Boot's implementation
+of the UEFI Boot Manager. UEFI variables live in a file, `ubootefi.var`, on the EFI system partition (`EFI_VARIABLE_FILE_STORE`).
+Since the ESP exists, U-Boot creates and keeps `/boot/efi/ubootefi.var`. Before that it printed
+`Cannot persist EFI variables without system partition`. Entries are made at the prompt (`efidebug boot add …`,
+`efidebug boot order …`). Linux can't write them, because U-Boot doesn't support setting variables at runtime, so GRUB is
+installed with `--no-nvram` at the removable path instead.
+
+**Pitfall: "bootable" GPT partitions.** U-Boot treats a GPT partition as bootable if it is an EFI system partition *or* has
+the `LegacyBIOSBootable` attribute. If any partition is bootable, bootstd scans **only** the bootable ones; if none is, it
+scans **only partition 1**. After adding the ESP, U-Boot found nothing on the NVMe until root (p2) was marked
+`LegacyBIOSBootable` (`sfdisk --part-attrs /dev/nvme0n1 2 LegacyBIOSBootable`). Source: `boot/bootdev-uclass.c`
+(`first_bootable`) and `disk/part_efi.c` (`get_bootable`).
+
+## 6. Linux handover
+
+### 6a. Default: UEFI → GRUB (since 2026-11-29)
+
+NVMe layout: `p1` 512 MiB FAT32 ESP (`/boot/efi`, `EFI/BOOT/BOOTAA64.EFI` + `ubootefi.var`), `p2` ext4 root (`/`, contains `/boot`).
+
+1. bootstd `efi` method loads `BOOTAA64.EFI` from p1 (`Booting bootflow 'nvme#0.blk#1.bootdev.part_1' with efi`).
+2. GRUB 2.12 (Debian `grub-efi-arm64`, installed `--removable --no-nvram`) reads `/boot/grub/grub.cfg` from p2 (ext4).
+3. A `/etc/grub.d/09_nanopc-t6-devicetree` snippet ([`board/grub/`](../board/grub/)) loads the vendor DTB
+   (`devicetree /boot/dtb-<kver>/rockchip/rk3588-nanopc-t6.dtb`). Debian's `10_linux` has no devicetree support, and U-Boot's
+   built-in (upstream) DT doesn't match the Rockchip vendor kernel. GRUB hands it to U-Boot's `EFI_DT_FIXUP` protocol, so
+   U-Boot still fills in the MAC addresses and memory.
+4. `linux /boot/vmlinuz-…` + `initrd /boot/initrd.img-…`. The kernel's EFI stub starts (`EFI stub: Using DTB from configuration table`).
+   Kernel arguments are in `/etc/default/grub.d/50-nanopc-t6.cfg`, matching what Armbian's `boot.scr` passes, plus a
+   `t6boot=efi-grub` marker. Linux then has `/sys/firmware/efi` (UEFI runtime services from U-Boot).
+5. Kernel updates: Debian's `/etc/kernel/postinst.d/zz-update-grub` regenerates the menu; the grub package keeps
+   `BOOTAA64.EFI` current (`grub2/force_efi_extra_removable=true`, `grub2/update_nvram=false`).
+
+**Pitfall: never use `boot=` as a marker.** initramfs-tools runs `/scripts/${boot}` to mount root. `boot=efi-grub`
+made `/init` exit with status 2 and the kernel panicked (`Attempted to kill init! exitcode=0x00000200`). Use another name.
+
+### 6b. Fallback: `boot.scr`
+
+If the ESP or GRUB fails, bootstd moves on to `script` on p2 (or forced with `bootmeths=script`). `script` on `nvme 0:2` runs `/boot/boot.scr`, built from `boot.cmd` plus this repo's hook (`board/nvme-boot-hook.cmd`):
+
+1. If `/boot/netboot.env` exists, do a network boot test (below). On any failure, continue.
+2. If running from eMMC/SD and an NVMe system is marked with `/boot/.nvme-primary`, hand over to it (disabled since
+   2026-11-29: `boot_targets` already lists the NVMe first).
+3. Armbian's script: load `Image`, `uInitrd` and the DTB from `/boot`, apply overlays, `booti`. U-Boot patches the DTB
+   (MAC addresses via `fdt_fixup_ethernet`) and Linux starts with `root=UUID=…`.
+
+### 6c. Choosing the path for a test (no serial needed)
+
+`bootmeths` restricts bootstd to the listed methods. Set from Linux, it takes effect at the next boot:
+
+| `sudo fw_setenv bootmeths …` | Boots | Tested |
+|---|---|---|
+| *(unset: `sudo fw_setenv bootmeths`)* | default: `efi_mgr` → `efi` (GRUB) → `script` | yes, `t6boot=efi-grub` |
+| `script` | `boot.scr` + hook (netboot.env tests, `booti`) | yes, one-shot at the prompt |
+| `efi` | only the removable-path EFI loader (GRUB) | |
+| `efi_mgr` | only UEFI boot entries (`efidebug boot add` at the prompt) | |
+| `extlinux`, `pxe` | the other built-in methods | |
+
+For one boot only, at the prompt: `setenv bootmeths script; bootflow scan -lb` (add `pci enum;` first if a network method is involved).
+`boot_targets` picks the devices the same way, for example `setenv boot_targets mmc0` for the eMMC system.
+
+### 6d. EFI bootloader options
+
+| Option | How | Pros | Cons |
+|---|---|---|---|
+| **GRUB** (in use) | `grub-efi-arm64`, removable path on the ESP, kernel stays on ext4 `/boot` | Debian kernel hooks keep the menu current; menu on serial and HDMI; can netboot itself (HTTP/TFTP via U-Boot's SNP) | Debian has no devicetree support in `10_linux`, so it needs the small snippet |
+| systemd-boot | `systemd-boot` + `kernel-install`; Type 1 entries with a `devicetree` key | simple, native DTB support | kernels must be on the ESP (or an XBOOTLDR partition); Armbian's kernel packages don't use `kernel-install` out of the box |
+| Kernel EFI stub only | a `Boot####` entry *(untested)* (`efidebug boot add -b 1 linux nvme 0:2 /boot/vmlinuz-… -i nvme 0:2 /boot/initrd.img-… -s '…'`) | no extra bootloader | no menu; every kernel update needs the entry or a symlink updated; entries can only be made at the U-Boot prompt |
+
+## 7. Network boot paths
+
+Server: rpi5-ai, container `netboot-pxe` (proxyDHCP + TFTP, ARM64 UEFI clients only). Arm with `/boot/netboot.env`.
+
+| `netboot=` | Path | Linux sees |
+|---|---|---|
+| `pxe` | U-Boot `dhcp` → `pxe get`/`pxe boot` (`pxelinux.cfg/default`) → `booti` | `netboot=pxe-uboot`, no UEFI |
+| `efi` | U-Boot `dhcp` → TFTP `arm64/snp.efi` (iPXE, `NAP_NULL` build) → `bootefi` → iPXE DHCP → `boot.ipxe` → kernel EFI stub | `netboot=efi-ipxe`, `/sys/firmware/efi` |
+
+**HTTP / HTTPS:**
+- U-Boot has `wget` (lwIP TCP, `CMD_WGET`) for **plain HTTP**. HTTPS (`WGET_HTTPS`) needs a rebuild with `MBEDTLS_LIB`
+  and a CA certificate (`WGET_CACERT`/`WGET_BUILTIN_CACERT`); without one, U-Boot connects without checking the server.
+  UEFI HTTP Boot (`EFI_HTTP_BOOT`) is also off.
+- iPXE (`snp.efi`) supports HTTP and HTTPS today, checking certificates against public CAs. Changing `boot.ipxe` to
+  `http(s)://` URLs is enough.
+
+## 8. Recovery, from least to most drastic
+
+1. **EFI/GRUB path broken:** `sudo fw_setenv bootmeths script` from Linux, or one-shot at the prompt
+   (`setenv bootmeths script; bootflow scan -lb`). `boot.scr` is independent of the ESP.
+2. **Wrong netboot:** delete `/boot/netboot.env`. A failed netboot always falls back to the local boot.
+3. **NVMe Linux broken but U-Boot fine:** stop at the prompt over serial
+   (`touch ~/t6-console/t6-console.log.interrupt` on rpi5-ai, then `tools/jetkvm.sh cycle`), then
+   `setenv boot_targets mmc0; bootflow scan -lb` boots the eMMC system once.
+4. **Bad env:** at the prompt, `env default -a`, or from Linux `sudo flash_erase /dev/mtd0 0xC00000 32`.
+5. **Bad SPI U-Boot:** erase SPI. The ROM falls back to the eMMC loader.
+6. **Nothing boots:** Maskrom over USB (README section 10, Recovery).

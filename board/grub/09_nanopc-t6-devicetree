@@ -1,0 +1,12 @@
+#!/bin/sh
+# NanoPC-T6: load the vendor kernel DTB before any menu entry. Debian 10_linux
+# has no devicetree support, and U-Boot built-in (upstream) DT does not match
+# the Rockchip vendor kernel. GRUB passes it through U-Boot EFI_DT_FIXUP, so
+# U-Boot still patches MAC addresses and memory.
+set -e
+. /usr/share/grub/grub-mkconfig_lib
+dtb=/boot/dtb/rockchip/rk3588-nanopc-t6.dtb
+[ -f "$dtb" ] || { echo "09_nanopc-t6-devicetree: $dtb missing" >&2; exit 0; }
+echo "Adding devicetree: $dtb" >&2
+prepare_grub_to_access_device "$(${grub_probe} --target=device "$dtb")" | sed -e "s/^/	/" | sed -e "s/^\t//"
+echo "devicetree $(make_system_path_relative_to_its_root "$dtb")"
