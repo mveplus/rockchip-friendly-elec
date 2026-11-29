@@ -10,4 +10,6 @@ services:
     volumes:
       - ./dnsmasq.conf:/etc/dnsmasq.conf:ro
       - ./tftp:/srv/tftp:ro
-    restart: "no"
+    # Survives Pi reboots. Safe to leave running: it answers only ARM64 UEFI
+    # clients (client-arch 11) and only adds boot info (proxyDHCP, no leases).
+    restart: unless-stopped

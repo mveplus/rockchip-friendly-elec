@@ -400,8 +400,8 @@ Everything runs on **rpi5-ai** (10.37.22.2): the `netboot-pxe` container (proxyD
 power control. Steps:
 
 ```bash
-# 1. Server: start the container. It has restart: "no", so it is down after a Pi reboot.
-ssh mtl@rpi5-ai.lan 'cd ~/stacks/netboot && docker compose up -d && docker logs --tail 5 netboot-pxe'
+# 1. Server: the container runs permanently (restart: unless-stopped). Check it:
+ssh mtl@rpi5-ai.lan 'docker ps --filter name=netboot-pxe --format "{{.Status}}"'
 #    Refresh the kernel/initrd/DTB served over TFTP after a kernel update on the T6:
 netboot/fetch-artifacts.sh            # copies Image/initrd/DTB from the T6 straight to the Pi's tftp/armbian
 
