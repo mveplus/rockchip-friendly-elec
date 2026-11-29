@@ -54,7 +54,9 @@ cmd="${1:-status}"
 id="$(device_id)"
 case "$cmd" in
 status)
-	snapshot "jetkvm/$id/#" | grep -E '/(status|dc/state|video/state|system/state) ' | sed "s#^jetkvm/$id/##"
+	# dc/state republishes every few seconds: keep the latest of each topic.
+	snapshot "jetkvm/$id/#" | grep -E '/(status|dc/state|video/state|system/state) ' |
+		sed "s#^jetkvm/$id/##" | awk '{k=$1; if (!(k in v)) o[++n]=k; v[k]=$0} END{for(i=1;i<=n;i++) print v[o[i]]}'
 	;;
 on) set_power "$id" ON ;;
 off) set_power "$id" OFF ;;

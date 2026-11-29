@@ -4,3 +4,4 @@
 netboot/tftp/arm64/
 netboot/tftp/armbian/
 logs/
+SESSION-STATE.md
