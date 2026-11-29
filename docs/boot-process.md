@@ -300,3 +300,88 @@ and the model reads "NanoPi 6 series", because board detection happens in the SP
    3. `rkdeveloptool db rk3588_loader_v1.24.114.bin`, `cs 9` (SPI NOR), `rfi` (must say 16 MB), `wl 0 u-boot-rockchip-spi.bin`,
       `rl 0 <sectors> readback.bin` and compare the sha256, `rd`. The environment at 0xC00000 is outside the image and survives.
    The one step that still needs a person is holding MASK.
+
+## 9. Boot timing: every path, measured
+
+Measured 2026-11-29 on SPI firmware `8ba3dac5…`. Every path boots the same Armbian kernel and initrd
+(6.1.172-vendor-rk35xx, `Image` sha256 `6c8a0255…`); netboot paths mount root from the NVMe, `emmc-script` from the eMMC.
+Each path: 2 cold boots (DC power off/on via the JetKVM, t0 = power on) and 1 warm reboot (t0 = `reboot: Restarting system`).
+Tools: [`tools/boot-bench.sh`](../tools/boot-bench.sh) drives the runs,
+[`tools/rpi5/t6-boottime.py`](../tools/rpi5/t6-boottime.py) on the Pi stamps every serial line (about 50 ms accuracy) and
+detects SSH by its banner. Raw data: [`data/boot-timing-2026-11-29.jsonl`](data/boot-timing-2026-11-29.jsonl).
+
+### Cold boot (seconds after DC power on, mean of 2)
+
+| Path | Method found | Kernel starts | Serial login | SSH up | U-Boot: autoboot → kernel |
+|---|---|---|---|---|---|
+| NVMe `extlinux` | 8.8 | **10.1** | 20.2 | **24.2** | 3.9 |
+| NVMe `efi_mgr` → GRUB (default) | 6.9 | 10.8 | 21.9 | 26.6 | 4.7 |
+| NVMe `script` (`boot.scr`) | 8.8 | 11.8 | 21.4 | 25.2 | 5.7 |
+| NVMe `efi` (removable path) → GRUB | 8.8 | 13.4 | 23.9 | 28.1 | 7.3 |
+| eMMC `script` | 7.2 | 11.3 | 24.4 | 26.1 | 5.1 |
+| Net `http` (U-Boot `wget`) | 8.8 | 21.1 | 32.0 | 35.5 | 15.0 |
+| Net `https` (U-Boot `wget`, TLS) | 8.8 | 24.9 | 35.5 | 39.5 | 18.8 |
+| Net `pxe` (U-Boot TFTP) | 8.8 | 31.0 | 43.9 | 45.1 | 24.9 |
+| Net `efi` (iPXE, TFTP) | 8.8 | 68.6 | 80.0 | 83.2 | 62.5 |
+
+Fixed part of every cold boot, identical to ±10 ms on all 18 cold runs:
+
+| Stage | Starts at | Takes |
+|---|---|---|
+| Boot ROM, then DDR blob (first line `DDR …`) | 0.06 s | 0.25 s (LPDDR4X training, 4 channels) |
+| U-Boot SPL: loads and hash-checks the FIT from SPI | 0.33 s | 0.25 s |
+| BL31 (TF-A) | 0.58 s | 1.05 s |
+| U-Boot proper: DM, env from SPI | 1.65 s | 0.25 s |
+| `PCI_INIT_R`: waits for a link on the **empty M.2 E-key slot** (`pcie@fe180000: PCIe-0 Link Fail`) | 1.9 s | **2.6 s** |
+| rest of init, NICs (`Net:`) | 4.5 s | 0.6 s |
+| `bootdelay=1` countdown | 5.1 s | 1.0 s |
+| autoboot | **6.1 s** | |
+
+After that, per path: `efi_mgr` probes the empty SD slot (`Card did not respond to voltage select`, 0.6 s), then GRUB
+shows its menu for **3 s** (`GRUB_TIMEOUT`) and loads kernel and initrd from the ESP's partner partition in 0.7 s. The
+other methods run a bootdev scan, which hits the empty E-key slot's 2.6 s link timeout **a second time** (method found at
+8.8 s instead of 6.9 s), then load from disk: NVMe reads at ~900 MiB/s (kernel in 50 ms), eMMC at ~157 MiB/s (285 ms).
+Network paths spend their time in transfers: kernel + initrd (63 MB) over HTTP 5.4 s, HTTPS 7.3 s, U-Boot TFTP ~16 s;
+iPXE's TFTP is the slowest by far (~52 s from iPXE start to kernel).
+
+Linux, from kernel start: kernel 3.4–4.7 s (median 3.7), userspace to `multi-user.target` median 3.8 s, so SSH is ready
+about 7–8 s after the kernel starts; the serial login prompt and DHCP come within the same few seconds. In 5 of 27 boots
+`systemd-analyze` reported 12–13 s of userspace: all from `armbian-led-state.service` (~10 s), which is not on SSH's
+critical chain (`ssh.service` started at ~3 s every time).
+
+### Warm reboot: 22 s lost in U-Boot's NIC probe
+
+| Path | Autoboot | Kernel starts | SSH up |
+|---|---|---|---|
+| NVMe `extlinux` | 28.5 | 32.4 | 47.5 |
+| NVMe `efi_mgr` → GRUB | 28.5 | 33.1 | 48.2 |
+| Net `http` | 28.5 | 43.2 | 57.1 |
+| Net `efi` (iPXE) | 28.5 | 84.3 | 98.4 |
+
+Line-by-line timestamps of a warm and a cold boot of the same path:
+
+```
+                       cold      warm
+U-Boot 2026.07 …       1.65      1.63
+PCIe-0 Link Fail       4.49      4.47     (empty E-key slot, both)
+SoC: RK3588            5.11      5.09
+Net: eth0 …, eth1 …    5.11     27.47     <- 22.4 s in the RTL8125 probe after Linux used the NICs
+Hit any key …          6.12     28.47
+```
+
+Downloads are faster after a warm reboot (gigabit: HTTP 22 MiB/s, TFTP 9.4) than after a cold power-on (100 Mbit:
+HTTP 11.3 MiB/s, TFTP 4); HTTPS is CPU-bound at 8.3 MiB/s either way. Both look like U-Boot's RTL8125 handling of the PHY
+state; open issue.
+
+### Where the time could be won (not done)
+
+| Change | Saves | Cost |
+|---|---|---|
+| Fix the warm-reboot NIC stall | ~22 s on every reboot | driver work in `rtl8169.c` |
+| Disable `pcie@fe180000` (empty E-key slot) in U-Boot's DT only | 2.6 s (`efi_mgr`), 5.2 s (other methods) | U-Boot can't use a card there; Linux unaffected. RAM-testable (no SPL change) |
+| `GRUB_TIMEOUT=0` (menu still on Esc/Shift) | 3 s on the default path | none in practice; serial access to U-Boot is unaffected |
+| Default to `extlinux` instead of GRUB | ~0.7 s more | loses the UEFI path that the setup was built for |
+| `bootdelay=0` | 1 s | harder to stop autoboot over serial (the logger needs the countdown) |
+
+With the first three, a cold boot to SSH on the default path would drop from ~26.6 s to about 21 s, and a warm reboot
+from ~48 s to about 21 s.

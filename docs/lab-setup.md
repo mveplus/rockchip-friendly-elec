@@ -47,6 +47,7 @@ flowchart LR
 | Screen, keyboard | JetKVM web UI (http://10.37.22.50) |
 | Choose the boot path | `sudo fw_setenv bootmeths …` (unset = EFI/GRUB, `script` = boot.scr + hook) |
 | Network boot test | `/boot/netboot.env` with `netboot=pxe\|efi\|http\|https` (needs `bootmeths script`) |
+| Time a boot | `tools/boot-bench.sh` (all paths) or, on the Pi, `python3 ~/t6-console/t6-boottime.py cold <label>` ([results](boot-process.md#9-boot-timing-every-path-measured)) |
 | Rewrite a broken SPI U-Boot | T6 USB-C is cabled to rpi5-ai: hold MASK (by hand), power-cycle, `rkdeveloptool` in `~/t6-recovery/` ([boot-process.md section 8](boot-process.md#8-recovery-from-least-to-most-drastic)) |
 
 More: [boot-process.md](boot-process.md), [netboot.md](netboot.md), MQTT broker in the lambev-pro-tls repo (`docs/mqtt.md`).

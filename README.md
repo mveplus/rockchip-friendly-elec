@@ -22,6 +22,7 @@ scripts reproduce it.
 | **Default boot** | U-Boot UEFI boot manager → entry `Boot0002 GRUB` (ESP `EFI/BOOT/BOOTAA64.EFI`) → kernel EFI stub. Fallbacks: the removable path, then `boot.scr` |
 | **Fallbacks** | NVMe → eMMC system → SD → PXE (`boot_targets`); the eMMC also keeps the original Armbian U-Boot |
 | **Network boot** | `pxe`, `efi` (iPXE), `http` (22 MiB/s), `https` (verified, 8.3 MiB/s); armed per boot with `/boot/netboot.env` |
+| **Boot time** | Cold power-on to SSH: 24–28 s from NVMe or eMMC, 35–45 s over HTTP/HTTPS/PXE, 83 s via iPXE. Kernel starts at 10–13 s; the hardware stages up to U-Boot take 1.7 s. [Every path measured](docs/boot-process.md#9-boot-timing-every-path-measured) |
 | **Remote lab** | Serial console logged on a Raspberry Pi 5; JetKVM for screen, keyboard and DC power; power scriptable over MQTT/TLS |
 
 ## How it fits together
@@ -104,7 +105,7 @@ Each was traced to its cause on the board (serial console, register reads, debug
 
 | Document | Contents |
 |---|---|
-| [docs/boot-process.md](docs/boot-process.md) | How the board boots, ROM to Linux: storage layout, BL31/OP-TEE, boot methods, EFI/GRUB, test switch, network boot modes and speeds, recovery |
+| [docs/boot-process.md](docs/boot-process.md) | How the board boots, ROM to Linux: storage layout, BL31/OP-TEE, boot methods, EFI/GRUB, test switch, network boot modes and speeds, recovery, measured boot times |
 | [docs/boot-flow.md](docs/boot-flow.md) | Diagrams: before/after the U-Boot patches, and where everything lives now |
 | [docs/lab-setup.md](docs/lab-setup.md) | The remote lab: serial, JetKVM, MQTT power control, flowchart |
 | [docs/u-boot.md](docs/u-boot.md) | U-Boot capabilities, boot chain inventory, saved environment, builds, fragments, releases |
@@ -150,11 +151,18 @@ card (AX210 or the RTL8822CE FriendlyElec lists) in the M.2 E-key slot, or a USB
 - **Boot methods:** all built-in methods are now tested (`efi_mgr` with a real entry, `efi`, `script`, `extlinux`, `pxe`).
   The two follow-ups are done: patch 0004 (NVMe scanned before UEFI starts) and `tftpserverip` saved, so U-Boot's own PXE
   fallback works ([details](docs/boot-process.md#boot-methods-compiled-in)).
-- **Ethernet at 100 Mbit after a cold power-on:** U-Boot's RTL8125 link only reaches 100 Mbit after DC power-on
-  (HTTP 11.3, TFTP 4 MiB/s); after a reboot from Linux it is gigabit (22.3 / 9.4 MiB/s). Linux itself gets gigabit. HTTPS (8.3) is
-  limited by the CPU either way. Not investigated yet ([details](docs/boot-process.md#7-network-boot-paths)).
+- **U-Boot's RTL8125 handling after a power state change:** after a warm reboot, U-Boot spends **22 s** probing the
+  NICs (`Net:` at 27.5 s instead of 5.1 s), so a reboot takes ~48 s to SSH against ~27 s from cold. After a cold
+  power-on, the link only reaches 100 Mbit (HTTP 11.3, TFTP 4 MiB/s; gigabit after a warm reboot). Linux is fine either way.
+  Not investigated yet ([timings](docs/boot-process.md#warm-reboot-22-s-lost-in-u-boots-nic-probe)).
+- **Boot-time quick wins (not done):** disable the empty M.2 E-key PCIe controller in U-Boot's DT (2.6–5.2 s), `GRUB_TIMEOUT=0`
+  (3 s). [Table](docs/boot-process.md#where-the-time-could-be-won-not-done).
 - **Remote recovery still needs a hand on MASK:** the T6's USB-C is now cabled to rpi5-ai, so a bad SPI image can be rewritten
   from the Pi, but entering Maskrom means holding the button at power-on. Wiring MASK to a Pi GPIO would make it fully remote.
+- **Future test: OP-TEE as BL32.** BL31 has an OP-TEE dispatcher but no BL32 is loaded, hence `No OPTEE provided` and
+  `Error initializing runtime service opteed_fast` on every boot (harmless; Linux: `optee: api uid mismatch`). Adding OP-TEE OS
+  for the RK3588 (`TEE=tee.bin` in the U-Boot build) would enable an fTPM, secure storage and TEE-backed keys. It changes
+  what the SPL loads, so test it with someone at the board ([BL32 in boot-process.md](docs/boot-process.md)).
 - Version strings of new builds end in `-dirty` rather than `+` (cosmetic: the Armbian patches modify tracked files).
 
 ## Gotchas hit along the way
