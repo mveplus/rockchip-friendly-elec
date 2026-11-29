@@ -449,7 +449,14 @@ ssh mtl@rpi5-ai.lan 'python3 -I ~/t6-console/serial-console.py ctrlc /dev/ttyACM
 ssh mtl@rpi5-ai.lan 'touch ~/t6-console/t6-console.log.interrupt'   # stop the next autoboot
 ```
 
-`send`/`ctrlc` work while the logger owns the port, because they only write. Install or update the logger on the Pi:
+`send`/`ctrlc` work while the logger owns the port, because they only write. **Check the console before a power test**
+(`send ... ""` should print a login prompt in the log): the sLogic's receive side can stall silently, as it did before the first
+test cycle on 2026-11-29. Re-plug it from software instead of by hand:
+`ssh mtl@rpi5-ai.lan 'systemctl --user stop t6-console; echo 0 | sudo tee /sys/bus/usb/devices/3-1/authorized; sleep 2; echo 1 | sudo tee /sys/bus/usb/devices/3-1/authorized; sleep 3; systemctl --user start t6-console'`
+(3-1 is the sLogic's USB port on the Pi: `cat /sys/bus/usb/devices/3-1/product` prints `UARTx4 HS`).
+
+Verified 2026-11-29: `tools/jetkvm.sh cycle 5` gave DDR training, then SPL and patched U-Boot from SPI, then env from SPI, then the NVMe bootflow,
+then `Starting kernel`, then `nanopct6 login:` on serial. SSH answered about 25 s after power-on. Install or update the logger on the Pi:
 `scp tools/serial-console.py rpi5-ai.lan:t6-console/`, `scp tools/rpi5/t6-console.service rpi5-ai.lan:.config/systemd/user/`,
 then `systemctl --user daemon-reload && systemctl --user enable --now t6-console` (linger is on, so it runs without a login).
 
