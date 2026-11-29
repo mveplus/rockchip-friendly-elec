@@ -430,6 +430,32 @@ and `SHA256SUMS` / `SHA512SUMS`, both GPG-signed (`*.asc`, key `41E0 584E 6600 9
 public key at https://github.com/mveplus.gpg). [`u-boot/build-on-t6.sh`](u-boot/build-on-t6.sh) rebuilds it from the pinned inputs.
 The build embeds a timestamp, so rebuilt hashes differ.
 
+## 14. Remote lab: power, video and serial without touching the board
+
+Since 2026-11-29 the board sits on the switch, and nothing is plugged into the laptop:
+
+| What | Where | How |
+|---|---|---|
+| SSH | `ssh t6` (10.37.23.13, first port) | as before |
+| Serial console | sLogic UART0 on **rpi5-ai** (10.37.22.2), `/dev/ttyACM0` @1.5M | user service `t6-console` on the Pi logs everything to `~/t6-console/t6-console.log` |
+| Power, HDMI, keyboard | **JetKVM** at http://10.37.22.50 with the DC power extension | web UI; power also over MQTT |
+| Power over MQTT | `mqtt.lambev.pro:8883` (TLS), broker on rpi5-ai | [`tools/jetkvm.sh`](tools/jetkvm.sh) `status` / `on` / `off` / `cycle` |
+
+```bash
+tools/jetkvm.sh status                                     # online, DC V/A/W, HDMI signal
+ssh mtl@rpi5-ai.lan 'tail -f ~/t6-console/t6-console.log'  # watch the console
+tools/jetkvm.sh cycle 5                                    # cold boot, captured by the logger
+ssh mtl@rpi5-ai.lan 'python3 -I ~/t6-console/serial-console.py ctrlc /dev/ttyACM0'
+ssh mtl@rpi5-ai.lan 'touch ~/t6-console/t6-console.log.interrupt'   # stop the next autoboot
+```
+
+`send`/`ctrlc` work while the logger owns the port, because they only write. Install or update the logger on the Pi:
+`scp tools/serial-console.py rpi5-ai.lan:t6-console/`, `scp tools/rpi5/t6-console.service rpi5-ai.lan:.config/systemd/user/`,
+then `systemctl --user daemon-reload && systemctl --user enable --now t6-console` (linger is on, so it runs without a login).
+
+The broker, its users and ACLs (the `claude` user may only switch DC power), and how the logins are kept in
+pi-fleet's age-encrypted secrets are documented in the lambev-pro-tls repo, `docs/mqtt.md`.
+
 ## Open issues / next steps
 
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
@@ -454,6 +480,8 @@ board/migrate-to-nvme.sh     board: clone system to NVMe, install hook
 board/nvme-boot-hook.cmd     U-Boot script hook (prepended to /boot/boot.cmd)
 board/apply-boot-hook.sh     board: re-apply hook to NVMe + eMMC boot.cmd
 tools/serial-console.py      host: 1.5 Mbaud serial logger / U-Boot command sender
+tools/rpi5/t6-console.service  rpi5-ai: user service running the logger above
+tools/jetkvm.sh              host: T6 DC power via JetKVM over MQTT (status/on/off/cycle)
 docs/serial-console-excerpts.log  key serial console captures
 docs/boot-flow.md            boot chain flowcharts, before/after patches 0001 + 0002
 board/sshd_config.d/         sshd key-only drop-in

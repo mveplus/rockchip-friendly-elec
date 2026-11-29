@@ -1,0 +1,12 @@
+# Serial console logger for the NanoPC-T6, on rpi5-ai (user service, linger on).
+# Install: see README section 14. Log: ~/t6-console/t6-console.log
+[Unit]
+Description=NanoPC-T6 serial console logger (sLogic UART0, 1.5 Mbaud)
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/t6-console/serial-console.py log /dev/serial/by-id/usb-SIPEED_UARTx4_HS_FactoryAIOT_Prog_Serial-if00 %h/t6-console/t6-console.log
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
