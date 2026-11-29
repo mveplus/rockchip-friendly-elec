@@ -124,13 +124,27 @@ Related repos: the MQTT broker, Caddy and split DNS live in `lambev-pro-tls` (`d
 | SPI NOR | 16 MB Winbond W25Q128FW (`/dev/mtd0`), shipped blank, now holds our U-Boot + environment |
 | NVMe | WD Black SN750 500 GB (M.2 M-key, PCIe 3.0 x4) |
 | Ethernet | 2× Realtek RTL8125 2.5 GbE (`lan1`, `lan2`; first port for network boot) |
-| Wi-Fi/BT | mini-PCIe Wi-Fi 6E + BT 5.3 card (MPE-AXE3000H, Intel AX210-class). BT works over USB; Wi-Fi is **not yet** detected on PCIe |
+| Wi-Fi/BT | mini-PCIe Wi-Fi 6E + BT 5.3 card (MPE-AXE3000H, Intel AX210) in the **miniPCIe slot, which carries USB only** (meant for 4G modems): BT works, Wi-Fi (PCIe) can't. For Wi-Fi use the **M.2 E-key** slot (PCIe 2.1 x1 + USB, M.2 2230 cards; controller `fe180000`, empty, hence `PCIe Link Fail`) or a USB adapter. See [Wi-Fi](#wi-fi-why-the-card-only-shows-bluetooth) |
 | Debug UART | pads GND/TX/RX near the DC jack, 3.3 V, **1,500,000 baud** (Sipeed sLogic in UARTx4 HS mode) |
+
+## Wi-Fi: why the card only shows Bluetooth
+
+Checked 2026-11-29. It's a slot mismatch, not a driver or device-tree problem:
+
+| Fact | Evidence |
+|---|---|
+| The M.2 E-key slot is PCIe 2.1 x1 + USB 2.0, for M.2 2230 Wi-Fi modules | FriendlyElec wiki, hardware spec |
+| Controller `fe180000` (`pcie2x1l1`) is that M.2 E-key slot. It's empty, so every boot logs `PCIe-0 Link Fail` / `LTSSM 0x3`, which is harmless | upstream DT: its 3.3 V enable pin is `pcie_m2_1_pwren` (GPIO4_C2); the vendor DT calls the same rail `vdd_mpcie_3v3` |
+| The T6 2301 also has a miniPCIe slot (for 4G LTE modules such as the Quectel EC20) | wiki power table "For the old T6 2301" |
+| No PCIe controller is left for the miniPCIe slot: `fe150000` NVMe x4, `fe160000` disabled (shares the PCIe 3.0 lanes), `fe170000`/`fe190000` the two RTL8125s, `fe180000` M.2 E-key | `/proc/device-tree/pcie@*/status` |
+| The AX210 sits on the always-on `vdd_4glte_3v3` rail; the E-key rail is off and has no users. Its Bluetooth enumerates on USB (`8087:0032`, OHCI `fc840000`) | `regulator_summary`, `lsusb` |
+| Driver and firmware are present (`iwlwifi`, `iwlwifi-ty-a0-gf-a0-*.ucode`) | `/lib/firmware` |
+
+So the miniPCIe slot only carries USB, and an AX210 in it can only ever show its Bluetooth half. For Wi-Fi: an M.2 2230 E-key
+card (AX210 or the RTL8822CE FriendlyElec lists) in the M.2 E-key slot, or a USB Wi-Fi adapter.
 
 ## Open issues / next steps
 
-- **Wi-Fi not detected.** The mini-PCIe slot's PCIe link never comes up (`PCIe Link Fail, LTSSM 0x3`, controller `fe180000`)
-  in U-Boot or Linux; Bluetooth on the same card works over USB. Likely slot power/reset or device-tree setup.
 - **Report upstream:** iPXE's EFI idle (`wfi`) hangs under U-Boot; U-Boot registers only the EFI network device present at
   EFI init (we use `PCI_INIT_R`); patches 0003 (bootstd crash) and 0004 (ESP on NVMe), both present in upstream `master`; 0001
   to U-Boot; all four to Armbian.
