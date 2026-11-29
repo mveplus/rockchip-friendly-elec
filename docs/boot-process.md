@@ -1,7 +1,7 @@
 # How the NanoPC-T6 boots
 
-> **Status: DRAFT (2026-11-29).** Lines marked *(to verify)* are from vendor documentation and haven't been checked on
-> this board yet. Everything else was observed on the serial console or read from the build config
+> **Status: 2026-11-29, verified on the board.** Lines marked *(to verify)* are from vendor documentation and haven't been
+> checked on this board yet. Everything else was observed on the serial console or read from the build config
 > (`~/build/u-boot/.config`, U-Boot v2026.07 + Armbian patches + this repo's 0001/0002).
 
 From power-on to Linux, in order:
@@ -23,7 +23,7 @@ media and copies it into the chip's internal SRAM, because DRAM doesn't work yet
 - **SPI NOR comes before eMMC** (verified: with U-Boot in SPI, the eMMC copy is never used).
 - The full order is SPI NOR → eMMC → SD → USB *(to verify)*.
 - If no media holds a valid loader, the ROM waits on USB in **Maskrom** mode. `upgrade_tool DB rk3588_loader_*.bin` loads
-  a loader into RAM from a PC. Because the ROM can't be changed, this recovery path always works (README section 10, Recovery).
+  a loader into RAM from a PC. Because the ROM can't be changed, this recovery path always works ([netboot.md](netboot.md#proper-fix-patched-u-boot-in-spi-nor-done)).
 
 ## 2. idbloader: DDR init + U-Boot SPL
 
@@ -59,14 +59,14 @@ SPL checks the sha256 of each part (`## Checking hash(es) for Image atf-1 … u-
 | U-Boot environment | `0xC00000`, 128 KiB (`ENV_OFFSET`, `ENV_SIZE`) | none |
 
 The SPI image (`u-boot-rockchip-spi.bin`) is 3.5 MiB (3.7 MiB with the `https` fragment; flashed 2026-11-29, sha256 `d67f0d58…`,
-version `…-r8125phy-env-https`). Written with `flashcp`; to go back to the eMMC loader, erase SPI (README section 10).
+version `…-r8125phy-env-https`). Written with `flashcp`; to go back to the eMMC loader, erase SPI ([netboot.md](netboot.md)).
 
 ## 5. U-Boot: environment, bootcmd, bootstd
 
 1. `Loading Environment from SPIFlash… OK`: the saved env, editable from Linux with `fw_printenv`/`fw_setenv` (patch 0002 makes it stick).
 2. `bootdelay=1`. A key press (or `serial-console.py`'s `.interrupt` flag) stops at the `=>` prompt.
 3. `bootcmd=pci enum; bootflow scan -lb`. `pci enum` must come first: U-Boot's EFI layer registers only network devices
-   that exist when it starts, and the RTL8125s are PCIe devices (README section 10, EFI netboot).
+   that exist when it starts, and the RTL8125s are PCIe devices ([netboot.md](netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29)).
 4. **bootstd** (`bootflow scan`) first runs the *global* boot methods once, then walks `boot_targets` (`nvme mmc0 mmc1 pxe`)
    and tries each boot method on each device. The first one that boots wins.
 
@@ -252,4 +252,4 @@ and the model reads "NanoPi 6 series", because board detection happens in the SP
    `setenv boot_targets mmc0; bootflow scan -lb` boots the eMMC system once.
 4. **Bad env:** at the prompt, `env default -a`, or from Linux `sudo flash_erase /dev/mtd0 0xC00000 32`.
 5. **Bad SPI U-Boot:** erase SPI. The ROM falls back to the eMMC loader.
-6. **Nothing boots:** Maskrom over USB (README section 10, Recovery).
+6. **Nothing boots:** Maskrom over USB ([netboot.md](netboot.md#proper-fix-patched-u-boot-in-spi-nor-done)).

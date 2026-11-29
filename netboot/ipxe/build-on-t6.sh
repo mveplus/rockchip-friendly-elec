@@ -2,7 +2,7 @@
 # Build iPXE snp.efi for EFI netboot of the NanoPC-T6 under U-Boot, natively on the T6.
 # Output: ~/build/out/snp-t6.efi -> copy to the netboot server as tftp/arm64/snp.efi.
 #
-# Differences from a stock snp.efi (see README section 10):
+# Differences from a stock snp.efi (see docs/netboot.md):
 #   config/local/nap.h        NAP_NULL: stock EFI nap is "wfi", which never returns under
 #                             U-Boot (interrupts off) -> iPXE froze in its first idle loop
 #   config/local/t6/general.h no Ctrl-B pause

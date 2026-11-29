@@ -1,7 +1,8 @@
 # NanoPC-T6 boot flow: before and after the two U-Boot patches
 
 Diagrams of the boot chain on the NanoPC-T6 as it was after flashing Armbian, and as it is now with the patched U-Boot
-in SPI NOR. Background and logs are in the [README](../README.md) and [serial console excerpts](serial-console-excerpts.log).
+in SPI NOR. Background and logs are in [u-boot.md](u-boot.md), [netboot.md](netboot.md) and the [serial console excerpts](serial-console-excerpts.log).
+The full boot sequence from ROM to Linux, including the EFI/GRUB path added on 2026-11-29, is described in [boot-process.md](boot-process.md).
 
 - **Patch 0001** [`net: rtl8169: power up RTL8125 PHY on start`](../u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch)
 - **Patch 0002** [`board: nanopi6-series: honour saved environment on the T6`](../u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch)
@@ -160,29 +161,32 @@ Core of the diff (`board/friendlyelec/nanopi6-series-rk3588s/nanopi6-series-rk35
 `env_from_storage()` returns `gd->env_valid == ENV_VALID` and is guarded by `CONFIG_IS_ENABLED(ENV_SUPPORT)`, because
 the SPL also compiles this file and has no `env_valid`.
 
-## 5. Where everything lives now
+## 5. Where everything lives now (2026-11-29)
 
 ```mermaid
 flowchart LR
     subgraph SPI["SPI NOR W25Q128FW 16 MiB"]
-        s1["0 – 3.5 MiB<br/>patched U-Boot"]
-        s2["12 MiB, 128 KiB<br/>U-Boot env<br/>boot_targets=nvme mmc0 mmc1 pxe"]
+        s1["0 – 3.7 MiB<br/>patched U-Boot …-r8125phy-env-https"]
+        s2["12 MiB, 128 KiB: U-Boot env<br/>boot_targets=nvme mmc0 mmc1 pxe<br/>bootcmd=pci enum; bootflow scan -lb"]
+    end
+    subgraph NVME["NVMe WD SN750 500 GB"]
+        n1["p1 ESP FAT32 512 MiB<br/>EFI/BOOT/BOOTAA64.EFI (GRUB)<br/>ubootefi.var"]
+        n2["p2 armbi_nvme ext4 (LegacyBIOSBootable)<br/>/boot: kernel, initrd, DTB, grub.cfg,<br/>boot.scr + hook · / : main system"]
     end
     subgraph EMMC["eMMC 256 GB"]
         e1["sector 64…<br/>Armbian U-Boot (fallback)"]
-        e2["p1 armbi_root<br/>Armbian (fallback system)<br/>boot.scr + hook → NVMe"]
-    end
-    subgraph NVME["NVMe WD SN750 500 GB"]
-        n1["p1 armbi_nvme<br/>/boot: boot.scr + hook, kernel, initrd, DTB<br/>/ : main Armbian system"]
+        e2["p1 armbi_root<br/>Armbian (fallback system)"]
     end
     subgraph LAN["LAN"]
         r1["Router: DHCP"]
-        p1["Pi 5 netboot-pxe:<br/>proxyDHCP + TFTP"]
+        p1["rpi5-ai: proxyDHCP + TFTP,<br/>HTTP :8081, HTTPS netboot.lambev.pro"]
     end
     s1 --> s2
-    s1 -->|"boot_targets: nvme"| n1
-    s1 -.->|mmc0| e2
-    s1 -.->|"pxe / netboot.env"| r1
+    s1 -->|"default: efi method"| n1
+    n1 -->|"GRUB reads"| n2
+    s1 -.->|"fallback: script method"| n2
+    s1 -.->|"mmc0"| e2
+    n2 -.->|"netboot.env (bootmeths=script)"| r1
     r1 -.-> p1
     linux["Linux: fw_printenv / fw_setenv<br/>(/etc/fw_env.config)"] -.->|edits| s2
 ```

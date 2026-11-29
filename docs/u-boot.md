@@ -1,0 +1,114 @@
+# U-Boot on the NanoPC-T6: capabilities, inventory, environment, builds
+
+> Our U-Boot is Armbian's v2026.07 build plus two patches (RTL8125 PHY power-up, saved environment), built natively on the
+> T6 with [`u-boot/build-on-t6.sh`](../u-boot/build-on-t6.sh) and written to SPI NOR. Since 2026-11-29 it also has HTTPS
+> (`FRAGMENTS=https`). How it boots the system: [boot-process.md](boot-process.md); diagrams: [boot-flow.md](boot-flow.md).
+
+## 1. U-Boot capabilities (network boot, SPI, boot order)
+
+From `/usr/lib/linux-u-boot-vendor-friendlyelec-rk3588/u-boot-config-target-1` (Armbian U-Boot v2026.07):
+
+| Feature | Config | Meaning |
+|---|---|---|
+| Ethernet in U-Boot | `CONFIG_RTL8169=y`, `PHY_REALTEK`, `DM_ETH`, `NET_LWIP` | Driver for the RTL8125 NICs, lwIP network stack |
+| Network boot | `CMD_DHCP`, `CMD_TFTPBOOT`, `CMD_PXE`, `BOOTMETH_EXTLINUX_PXE`, `BOOTMETH_EFILOADER` | PXE (extlinux), TFTP, EFI network boot |
+| Default `boot_targets` | `mmc1 mmc0 nvme scsi usb pxe dhcp spi` | Network boot is present, but last. **Saved env now: `nvme mmc0 mmc1 pxe`** (section 3) |
+| Persistent environment | `CONFIG_ENV_IS_IN_SPI_FLASH=y`, offset `0xC00000`, size `0x20000` | `saveenv` stores settings in SPI NOR, so the boot order can be made persistent |
+| SPI commands | `CMD_SF`, Winbond/Macronix/XMC/XTX | U-Boot can read/write the SPI NOR |
+| SPI image | `CONFIG_ROCKCHIP_SPI_IMAGE=y` → `u-boot-rockchip-spi.bin` (3.6 MB) | Fits well below the env at 12 MiB |
+| Boot menu | `CMD_BOOTMENU` not set | No interactive menu, the order comes from `boot_targets` |
+
+The environment lives in SPI **regardless of where U-Boot was loaded from**, so even the eMMC copy of U-Boot
+reads its saved settings from SPI. While that area is blank, the built-in defaults are used.
+
+## 2. Boot chain inventory (verified 2026-11-28)
+
+Every place the board can boot from or read boot data from, checked by content and checksum rather than assumed.
+
+> **Changes since this inventory (2026-11-29):** SPI now holds `…-r8125phy-env-https` (sha256 `d67f0d58…`, section 4); the SPI
+> environment is in use (`boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=pci enum; bootflow scan -lb`, section 3); the NVMe is
+> `p1` ESP (GRUB, default boot path) + `p2` root, and its raw area before p1 is still empty. Current layout and boot order:
+> [boot-process.md](boot-process.md).
+
+| Stage | Location | Contents | Evidence |
+|---|---|---|---|
+| Boot ROM order | RK3588 mask ROM | **SPI NOR → eMMC → SD**, else Maskrom | SoC behaviour |
+| **Bootloader (active)** | **SPI NOR** `mtd0` 0..3.5 MiB | our U-Boot v2026.07 Armbian rebuild + `r8125phy` patch (SPL+TPL/DDR v1.20+BL31 v1.48+U-Boot) | read-back sha256 `3bb80ff2…` = `u-boot/build-on-t6.sh` output; log `Trying to boot from SPI`; Linux `/proc/device-tree/chosen/u-boot,version` = `…-r8125phy+` |
+| Bootloader (fallback, unused) | eMMC raw, sector 64 → ~11.7 MiB | Armbian `linux-u-boot-friendlyelec-rk3588-vendor 26.11.3`, unpatched | sha256 `59c52441…` = package `u-boot-rockchip.bin` |
+| eMMC hardware boot partitions | `mmcblk0boot0` / `boot1` (4 MiB each) | empty | 0 non-blank bytes |
+| SD card | `mmc1` | none inserted | no `mmcblk1` |
+| NVMe raw area | before p1 (sectors 34–32767) | empty (stale EFI/GRUB from the old install was zeroed) | 0 non-zero bytes; the boot ROM cannot boot NVMe anyway |
+| U-Boot environment | SPI NOR @ `0xC00000`, 128 KiB | **blank**, so built-in defaults are used (`Loading Environment from nowhere`) | Armbian patch 0005: T6 env = `ENVL_SPI_FLASH`; patch 0007: fall back to `ENVL_NOWHERE` when SPI env is invalid. eMMC @12 MiB also blank |
+| Device tree selection (SPL) | FIT inside the SPI image | `config-8` = `rk3588-nanopc-t6` (board detected via ADC, `nanopi6_model=t6`) | log `Checking hash(es) for config config-8`, `Model: FriendlyElec NanoPC-T6` |
+| Boot order (U-Boot) | built-in default | `boot_targets=mmc1 nvme mmc0 scsi usb pxe dhcp spi`, `bootcmd=bootflow scan -lb` | `printenv` |
+| EFI loader (since 2026-11-29) | **NVMe** `nvme0n1p1` FAT32 ESP: `EFI/BOOT/BOOTAA64.EFI` (GRUB 2.12), `ubootefi.var` | default path: bootstd `efi` method → GRUB → kernel EFI stub | log `Booting bootflow 'nvme…part_1' with efi`; cmdline `t6boot=efi-grub` |
+| Boot script | **NVMe** `nvme0n1p2:/boot/boot.scr` (was p1) | Armbian `boot.cmd` + our hook (netboot test / NVMe-primary) | log `Boot script loaded from nvme 0:1` |
+| Kernel / initrd / DTB | NVMe `/boot` | `vmlinuz-6.1.172-vendor-rk35xx`, `uInitrd`, `dtb/rockchip/rk3588-nanopc-t6.dtb` (`fdtfile` from U-Boot) | boot log `bytes read` from nvme |
+| Root filesystem | **NVMe** `nvme0n1p2` (was p1) ext4 `armbi_nvme` | Armbian trixie (main system) | cmdline `root=UUID=ac9633df…`; `findmnt /` |
+| Second system (fallback) | eMMC `mmcblk0p1` ext4 `armbi_root` | Armbian trixie (original flash), same hook | bootable if the NVMe is missing |
+| Network boot (optional) | Pi 5 `netboot-pxe` (proxyDHCP+TFTP), router DHCP | `pxelinux.cfg/default`, kernel/initrd/DTB, iPXE builds | armed only by `/boot/netboot.env` on the NVMe |
+
+Consequences:
+- Removing or erasing the **SPI** image returns the board to the eMMC U-Boot (unpatched NIC driver, same boot flow).
+- The first `saveenv` will create the environment in SPI at 12 MiB. From then on it overrides the built-in defaults (including `boot_targets`).
+  To return to defaults: `sudo flash_erase /dev/mtd0 0xC00000 32` from Linux (32 × 4 KiB = 128 KiB).
+
+## 3. Saved boot order (U-Boot environment in SPI NOR)
+
+Armbian's T6 board code stores the environment in SPI NOR at `0xC00000` (patch 0005), but two things stopped a saved
+environment from ever working: `env_get_location()` needs the board model (an ADC reading) that is not available yet when the
+environment is loaded, so it always chose `nowhere`; and `rk_board_late_init()` overwrote `boot_targets`/`fdtfile` on every boot.
+[`u-boot/patches/0002-…honour-saved-environment…`](../u-boot/patches/) fixes both.
+
+Set up once from Linux (`libubootenv-tool`, config [`board/fw_env.config`](../board/fw_env.config) → `/etc/fw_env.config`).
+Because the SPI env was blank, the first write used the full environment captured from U-Boot's `printenv` as defaults
+(`saveenv` at the prompt cannot create the first copy: with no valid env, U-Boot treats `nowhere` as the load location):
+
+```
+sudo fw_setenv -f env-default.txt boot_targets "nvme mmc0 mmc1 pxe"
+sudo fw_printenv boot_targets
+```
+
+Verified on the board:
+
+```
+Loading Environment from SPIFlash... SF: Detected w25q128fw with page size 256 Bytes, erase size 4 KiB, total 16 MiB
+Scanning bootdev 'nvme#0.blk#1.bootdev':          # boot_targets=nvme mmc0 mmc1 pxe
+```
+
+`bootcmd` is also saved in the env, as `pci enum; bootflow scan -lb` (2026-11-29; the previous value is in `~/bootcmd.before-20261129`
+on the T6). Enumerating PCIe before the boot scan gives U-Boot's EFI subsystem a network handle; without it, EFI netboot fails with `r = 2`.
+
+With `boot_targets="mmc0 nvme mmc1 pxe"` U-Boot scans the eMMC first, runs its `boot.scr`, and the hook hands over to the NVMe, as expected.
+Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the env to return to the built-in defaults:
+`sudo flash_erase /dev/mtd0 0xC00000 32`.
+
+## 4. Published binaries
+
+> **Running since 2026-11-29: `…-r8125phy-env-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256 `d67f0d58…`):
+> the release below plus HTTPS for `wget` (mbedTLS, built-in ISRG Root X1, SHA-384). Not published as a release yet, because releases
+> are GPG-signed by the maintainer. Previous SPI content: `~/build/out/spi-backup-20261129-before-https.bin` on the T6.
+> Details and tests: [docs/boot-process.md](boot-process.md), section 7.
+
+GitHub release **`t6-u-boot-2026.07-r8125phy-env.1`**: the exact SPI image running on the test board, the eMMC/SD image from
+the same tree, both patches, the final `.config`, `fw_env.config`, `BUILDINFO.txt` (every input pinned by commit and sha256)
+and `SHA256SUMS` / `SHA512SUMS`, both GPG-signed (`*.asc`, key `41E0 584E 6600 9F77 7118 522B 2EFD E786 19DA 6B85`,
+public key at https://github.com/mveplus.gpg). [`u-boot/build-on-t6.sh`](../u-boot/build-on-t6.sh) rebuilds it from the pinned inputs.
+The build embeds a timestamp, so rebuilt hashes differ.
+
+
+### Optional build fragments
+
+`FRAGMENTS="<name> …" u-boot/build-on-t6.sh` merges [`u-boot/config/<name>.config`](../u-boot/config/) into the Armbian
+`.config`, adds `-<name>` to the version string, and **fails** if any option in the fragment doesn't survive `olddefconfig`
+(a missing dependency would otherwise drop it silently).
+
+| Fragment | Adds | Notes |
+|---|---|---|
+| `https` | mbedTLS, `WGET_HTTPS`, built-in ISRG Root X1 (DER), `SHA384` | verification required by default; ~1.9 MiB/s; see [boot-process.md section 7](boot-process.md#7-network-boot-paths) |
+
+### Testing a build before flashing
+
+Start the new U-Boot proper from the running one (`wget 0x00800000 …/u-boot.bin; go 0x00800000`); SPI stays untouched and
+a power cycle undoes it. Details: [boot-process.md](boot-process.md#testing-a-u-boot-build-before-flashing-it).
+Flashing: back up `/dev/mtd0` with `dd`, `flashcp -v u-boot-rockchip-spi.bin /dev/mtd0`, compare the read-back sha256.
