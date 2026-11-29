@@ -1,6 +1,9 @@
 # --- nvme-primary hook (rockchip-friendly-elec) ---
 # 1. Netboot test: if /boot/netboot.env exists on the NVMe, import it and try a
-#    network boot (netboot=pxe | efi, netboot_server=<tftp ip>, optional ethact=...).
+#    network boot (netboot=pxe | efi | http | https, netboot_server=<tftp ip>, optional ethact=...).
+#    http/https: U-Boot wget fetches armbian/{Image,initrd.img,rk3588-nanopc-t6.dtb} from
+#    netboot_url (default http://<netboot_server>:8081), then booti. https needs a U-Boot
+#    built with WGET_HTTPS (u-boot/config/https.config). Kernel args: netboot_bootargs.
 #    Runs on whichever device U-Boot picked first (live boot_targets: mmc1 nvme mmc0).
 #    U-Boot's rtl8169 driver never powers up the RTL8125 PHY (BMCR power-down bit stays set),
 #    Fixed by u-boot/patches/0001 (SPI U-Boot). For an unpatched U-Boot, opt in to the
@@ -32,6 +35,17 @@ if test -z "${netboot_done}" && test -e nvme ${nvme_root} /boot/netboot.env; the
 		fi
 		if test "${netboot}" = "efi"; then
 			tftpboot ${fdt_addr_r} armbian/rk3588-nanopc-t6.dtb && tftpboot ${kernel_addr_r} arm64/snp.efi && bootefi ${kernel_addr_r} ${fdt_addr_r}
+		fi
+		if test "${netboot}" = "http" || test "${netboot}" = "https"; then
+			if test -z "${netboot_url}"; then setenv netboot_url http://${netboot_server}:8081; fi
+			if test -z "${netboot_bootargs}"; then
+				setenv netboot_bootargs "root=UUID=ac9633df-4f5f-47b5-8e4e-f9dc968113f1 rootwait rootfstype=ext4 console=ttyS2,1500000 console=tty1 consoleblank=0 cma=256M"
+			fi
+			echo "netboot: fetching from ${netboot_url}"
+			if wget ${kernel_addr_r} ${netboot_url}/armbian/Image && wget ${ramdisk_addr_r} ${netboot_url}/armbian/initrd.img && setenv netboot_initrd_size ${filesize} && wget ${fdt_addr_r} ${netboot_url}/armbian/rk3588-nanopc-t6.dtb; then
+				setenv bootargs "${netboot_bootargs} netboot=${netboot}-uboot"
+				booti ${kernel_addr_r} ${ramdisk_addr_r}:${netboot_initrd_size} ${fdt_addr_r}
+			fi
 		fi
 	fi
 	echo "netboot: failed, continuing with local boot"

@@ -33,7 +33,22 @@ for p in $(ls $P/*.patch | sort) $(ls $P/board_friendlyelec-rk3588/*.patch | sor
 done
 cp "$(dirname "$PATCHES")/armbian-26.11.3-friendlyelec-rk3588.config" .config   # Armbian 26.11.3 package .config
 sed -i 's/^CONFIG_LOCALVERSION="\(.*\)"/CONFIG_LOCALVERSION="\1-r8125phy-env"/' .config
+# Optional config fragments from u-boot/config/<name>.config, e.g. FRAGMENTS="https".
+# Each adds -<name> to the version string; every option it sets must survive olddefconfig.
+CFG=$(dirname "$PATCHES")/config
+for f in ${FRAGMENTS:-}; do
+  scripts/kconfig/merge_config.sh -m -O . .config "$CFG/$f.config" >/dev/null
+  sed -i "s/^CONFIG_LOCALVERSION=\"\(.*\)\"/CONFIG_LOCALVERSION=\"\1-$f\"/" .config
+done
+# A relative WGET_BUILTIN_CACERT_PATH is resolved against u-boot/config/ (kept out of the source tree).
+sed -i "s|^CONFIG_WGET_BUILTIN_CACERT_PATH=\"\([^/][^\"]*\)\"|CONFIG_WGET_BUILTIN_CACERT_PATH=\"$CFG/\1\"|" .config
 make -s olddefconfig
+for f in ${FRAGMENTS:-}; do
+  grep -E '^CONFIG_[A-Z0-9_]+=' "$CFG/$f.config" | while read -r l; do
+    case $l in CONFIG_WGET_BUILTIN_CACERT_PATH=*) continue;; esac   # rewritten to an absolute path above
+    grep -qxF "$l" .config || { echo "fragment $f: '$l' not in final .config (dependency?)" >&2; exit 1; }
+  done
+done
 R=$W/rkbin/rk35
 make -s -j"$(nproc)" BL31=$R/rk3588_bl31_v1.48.elf ROCKCHIP_TPL=$R/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin
 cp u-boot-rockchip.bin u-boot-rockchip-spi.bin $W/out/

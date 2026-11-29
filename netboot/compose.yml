@@ -1,4 +1,5 @@
-# PXE / EFI netboot helper: proxyDHCP + TFTP only (no DNS, no address leases).
+# PXE / EFI netboot helper: proxyDHCP + TFTP (no DNS, no address leases), and the
+# same files over plain HTTP on :8081 (HTTPS via Caddy at netboot.lambev.pro).
 # Coexists with a DNS-only dnsmasq (port 53) and Caddy (80/443) on the same host.
 services:
   pxe:
@@ -12,4 +13,17 @@ services:
       - ./tftp:/srv/tftp:ro
     # Survives Pi reboots. Safe to leave running: it answers only ARM64 UEFI
     # clients (client-arch 11) and only adds boot info (proxyDHCP, no leases).
+    restart: unless-stopped
+
+  http:
+    # Plain HTTP for U-Boot's wget (built without TLS) and iPXE. Read-only,
+    # serves exactly the TFTP tree. Caddy proxies https://netboot.lambev.pro here.
+    image: busybox:1.37
+    container_name: netboot-http
+    network_mode: host
+    command: ["httpd", "-f", "-v", "-p", "8081", "-h", "/srv/tftp"]
+    volumes:
+      - ./tftp:/srv/tftp:ro
+    read_only: true
+    user: "65534:65534"
     restart: unless-stopped

@@ -410,8 +410,11 @@ ssh mtl@rpi5-ai.lan 'docker ps --filter name=netboot-pxe --format "{{.Status}}"'
 #    Refresh the kernel/initrd/DTB served over TFTP after a kernel update on the T6:
 netboot/fetch-artifacts.sh            # copies Image/initrd/DTB from the T6 straight to the Pi's tftp/armbian
 
-# 2. Arm the T6 (file on the NVMe /boot; any failure falls back to the local boot)
-ssh t6 'printf "netboot=efi\nnetboot_server=10.37.22.2\n" | sudo tee /boot/netboot.env'   # or netboot=pxe
+# 2. Arm the T6 (file on the NVMe /boot; any failure falls back to the local boot).
+#    The hook lives in boot.scr, so while EFI/GRUB is the default, select the script path first:
+ssh t6 'sudo fw_setenv bootmeths script'
+ssh t6 'printf "netboot=efi\nnetboot_server=10.37.22.2\n" | sudo tee /boot/netboot.env'   # or pxe | http | https
+#    https also needs netboot_url=https://netboot.lambev.pro (see docs/boot-process.md, section 7)
 
 # 3. Reboot and watch
 ssh mtl@rpi5-ai.lan 'tail -f ~/t6-console/t6-console.log' &
@@ -419,7 +422,7 @@ ssh t6 sudo systemctl reboot          # or tools/jetkvm.sh cycle 5 for a cold st
 
 # 4. Check, then disarm (otherwise every boot is a netboot)
 ssh t6 'grep -o "netboot=[a-z-]*" /proc/cmdline'   # efi-ipxe or pxe-uboot
-ssh t6 'sudo rm /boot/netboot.env'
+ssh t6 'sudo rm /boot/netboot.env; sudo fw_setenv bootmeths'
 ```
 
 In this test the kernel and initrd come from the Pi, but the root filesystem is still the NVMe (`root=UUID=…` in `boot.ipxe` and
@@ -484,6 +487,11 @@ Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the en
 `sudo flash_erase /dev/mtd0 0xC00000 32`.
 
 ## 13. Published binaries
+
+> **Running since 2026-11-29: `…-r8125phy-env-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256 `d67f0d58…`):
+> the release below plus HTTPS for `wget` (mbedTLS, built-in ISRG Root X1, SHA-384). Not published as a release yet, because releases
+> are GPG-signed by the maintainer. Previous SPI content: `~/build/out/spi-backup-20261129-before-https.bin` on the T6.
+> Details and tests: [docs/boot-process.md](docs/boot-process.md), section 7.
 
 GitHub release **`t6-u-boot-2026.07-r8125phy-env.1`**: the exact SPI image running on the test board, the eMMC/SD image from
 the same tree, both patches, the final `.config`, `fw_env.config`, `BUILDINFO.txt` (every input pinned by commit and sha256)

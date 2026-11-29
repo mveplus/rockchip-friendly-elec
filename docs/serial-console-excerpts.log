@@ -135,3 +135,31 @@ EFI stub: Using DTB from configuration table
 EFI stub: Exiting boot services...
 nanopct6 login:
 # /proc/cmdline: ... netboot=efi-ipxe
+
+## 10. HTTP netboot with the stock U-Boot (hook, netboot=http), 2026-11-29
+netboot: mode=http server=10.37.22.2
+DHCP client bound to address 10.37.23.14 (308 ms)
+netboot: fetching from http://10.37.22.2:8081
+47108608 bytes transferred in 2024 ms (22.2 MiB/s)
+16631128 bytes transferred in 730 ms (21.7 MiB/s)
+291891 bytes transferred in 13 ms (21.4 MiB/s)
+Starting kernel ...
+# /proc/cmdline: ... netboot=http-uboot
+
+## 11. HTTPS without SHA-384: Let's Encrypt's ECDSA chain can't be parsed
+=> wget cacert 0x10000000 ${filesize}        # YE2 or Root YE (ecdsa-with-SHA384) as trust anchor
+Could not parse certificates (-9774)          # -0x262E: X509 unknown signature algorithm
+=> wget ${kernel_addr_r} https://netboot.lambev.pro/armbian/Image
+HTTP client error 4
+Certificate verification failed
+
+## 12. HTTPS netboot, U-Boot ...-r8125phy-env-https from SPI (hook, netboot=https)
+U-Boot 2026.07_armbian-2026.07-Sece3-P196e-Hc922-V9adf-Bd800-R448a-r8125phy-env-https-dirty (Nov 29 2026 - 17:35:01 +0000)
+netboot: mode=https server=10.37.22.2
+netboot: fetching from https://netboot.lambev.pro
+47108608 bytes transferred in 23169 ms (1.9 MiB/s)
+16631128 bytes transferred in 8774 ms (1.8 MiB/s)
+291891 bytes transferred in 144 ms (1.9 MiB/s)
+Starting kernel ...
+# /proc/cmdline: ... netboot=https-uboot
+# negative: https://10.37.22.1/ (self-signed) -> Certificate verification failed

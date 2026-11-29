@@ -58,7 +58,8 @@ SPL checks the sha256 of each part (`## Checking hash(es) for Image atf-1 … u-
 | FIT (BL31 + U-Boot + DTB) | `0x60000` (`SYS_SPI_U_BOOT_OFFS`) | sector `0x4000` = 8 MiB (`SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR`) |
 | U-Boot environment | `0xC00000`, 128 KiB (`ENV_OFFSET`, `ENV_SIZE`) | none |
 
-The SPI image (`u-boot-rockchip-spi.bin`) is 3.5 MiB. Written with `flashcp`; to go back to the eMMC loader, erase SPI (README section 10).
+The SPI image (`u-boot-rockchip-spi.bin`) is 3.5 MiB (3.7 MiB with the `https` fragment; flashed 2026-11-29, sha256 `d67f0d58…`,
+version `…-r8125phy-env-https`). Written with `flashcp`; to go back to the eMMC loader, erase SPI (README section 10).
 
 ## 5. U-Boot: environment, bootcmd, bootstd
 
@@ -164,19 +165,82 @@ For one boot only, at the prompt: `setenv bootmeths script; bootflow scan -lb` (
 
 ## 7. Network boot paths
 
-Server: rpi5-ai, container `netboot-pxe` (proxyDHCP + TFTP, ARM64 UEFI clients only). Arm with `/boot/netboot.env`.
+Server: rpi5-ai, stack `~/stacks/netboot` ([`netboot/`](../netboot/)):
+- `netboot-pxe`: proxyDHCP + TFTP, answers ARM64 UEFI clients only;
+- `netboot-http`: busybox `httpd` on `:8081`, the same read-only file tree;
+- `https://netboot.lambev.pro`: Caddy with the Let's Encrypt wildcard, proxying to `:8081` (lambev-pro-tls repo).
 
-| `netboot=` | Path | Linux sees |
-|---|---|---|
-| `pxe` | U-Boot `dhcp` → `pxe get`/`pxe boot` (`pxelinux.cfg/default`) → `booti` | `netboot=pxe-uboot`, no UEFI |
-| `efi` | U-Boot `dhcp` → TFTP `arm64/snp.efi` (iPXE, `NAP_NULL` build) → `bootefi` → iPXE DHCP → `boot.ipxe` → kernel EFI stub | `netboot=efi-ipxe`, `/sys/firmware/efi` |
+Arm with `/boot/netboot.env` (needs the `script` path: `sudo fw_setenv bootmeths script` while the EFI/GRUB path is the default).
 
-**HTTP / HTTPS:**
-- U-Boot has `wget` (lwIP TCP, `CMD_WGET`) for **plain HTTP**. HTTPS (`WGET_HTTPS`) needs a rebuild with `MBEDTLS_LIB`
-  and a CA certificate (`WGET_CACERT`/`WGET_BUILTIN_CACERT`); without one, U-Boot connects without checking the server.
-  UEFI HTTP Boot (`EFI_HTTP_BOOT`) is also off.
-- iPXE (`snp.efi`) supports HTTP and HTTPS today, checking certificates against public CAs. Changing `boot.ipxe` to
-  `http(s)://` URLs is enough.
+| `netboot=` | Path | Speed (47 MB kernel) | Linux sees |
+|---|---|---|---|
+| `pxe` | U-Boot `dhcp` → `pxe get`/`pxe boot` (`pxelinux.cfg/default`) → `booti` | ~6–9 MiB/s (TFTP) | `netboot=pxe-uboot` |
+| `efi` | U-Boot TFTP `arm64/snp.efi` (iPXE, `NAP_NULL` build) → `bootefi` → iPXE DHCP → `boot.ipxe` → kernel EFI stub | TFTP | `netboot=efi-ipxe`, `/sys/firmware/efi` |
+| `http` | U-Boot `wget` from `netboot_url` (default `http://<netboot_server>:8081`) → `booti` | **22 MiB/s** (2.0 s) | `netboot=http-uboot` |
+| `https` | U-Boot `wget` with TLS, `netboot_url=https://netboot.lambev.pro` → `booti` | **1.9 MiB/s** (23 s) | `netboot=https-uboot` |
+
+`netboot.env` for HTTPS:
+```
+netboot=https
+netboot_server=10.37.22.2
+netboot_url=https://netboot.lambev.pro
+```
+Optional: `netboot_bootargs=` replaces the default kernel arguments (root on the NVMe).
+
+### Plain HTTP: works with the stock build
+
+`CMD_WGET` and lwIP TCP are already in the build (`LWIP_TCP_WND=3000000`). URLs can include a port. Tested by hand and
+through the hook (2026-11-29). Nothing about the server is verified, so use it only on a trusted LAN.
+
+### HTTPS: needs a rebuild (`FRAGMENTS=https u-boot/build-on-t6.sh`)
+
+[`u-boot/config/https.config`](../u-boot/config/https.config) switches U-Boot to mbedTLS and turns on `WGET_HTTPS`,
+`WGET_CACERT` and a built-in CA (`WGET_BUILTIN_CACERT`). That makes verification *required* by default.
+
+- **CA:** ISRG Root X1 as one DER certificate ([`u-boot/config/isrg-root-x1.der`](../u-boot/config/isrg-root-x1.der),
+  SHA-256 `96:BC:EC:06…:DF:08:C6`, taken from the system trust store and checked against the X2 cross-certificate the server
+  sends). U-Boot's mbedTLS has no PEM parser, so only one DER certificate fits. Let's Encrypt's served chain
+  `*.lambev.pro → YE2 → Root YE → ISRG Root X2 → (cross) ISRG Root X1` reaches it.
+- **SHA-384 is required.** Every ECDSA signature in that chain is `ecdsa-with-SHA384`. Without `CONFIG_SHA384`, mbedTLS
+  can't even parse YE2 or Root YE (`Could not parse certificates (-9774)` = `-0x262E`, unknown signature algorithm), and every
+  HTTPS download fails with `Certificate verification failed`. Found by loading each chain certificate in turn as the trust
+  anchor (`wget cacert <addr> <size>`).
+- **No date checks:** U-Boot's mbedTLS has no `MBEDTLS_HAVE_TIME_DATE` (no trusted clock), so expired certificates
+  are not rejected. The chain and the hostname are checked.
+- **Speed:** 1.9 MiB/s, against 22 MiB/s for plain HTTP. TLS runs in software (mbedTLS AES without the ARMv8 crypto
+  instructions). Kernel plus initrd take about 32 s.
+- At the prompt: `wget cacert none|optional|required` changes the mode; `wget cacert <addr> <size>` loads another DER CA.
+
+Tests with this build (2026-11-29):
+
+| Test | Result |
+|---|---|
+| `https://netboot.lambev.pro/…` with the built-in root | OK, 47 MB in 23 s |
+| UniFi console `https://10.37.22.1/` (self-signed) | `Certificate verification failed` |
+| `https://rpi5-ai.lan/` (name on no certificate) | `HTTP client error 4` (handshake refused) |
+| the same self-signed host after `wget cacert none` | downloads, so verification is what blocked it |
+| `netboot=https` through the hook, U-Boot from SPI | Linux with `netboot=https-uboot` |
+| default EFI/GRUB boot on the HTTPS build | unchanged (`t6boot=efi-grub`) |
+
+### Testing a U-Boot build before flashing it
+
+The running U-Boot can start a new U-Boot proper from RAM. The SPI flash is untouched and a power cycle undoes it:
+
+```
+=> pci enum; setenv autoload no; dhcp
+=> wget 0x00800000 http://10.37.22.2:8081/uboot/u-boot-https.bin     # u-boot.bin from the build tree
+=> go 0x00800000
+```
+
+`0x800000` is `CONFIG_TEXT_BASE`, and the running copy has already relocated itself to the top of RAM (`bdinfo`:
+`relocaddr = 0xefec1000`). Differences when started this way: it can't reach the SPI environment (built-in defaults instead),
+and the model reads "NanoPi 6 series", because board detection happens in the SPL. Neither matters for network tests.
+
+### Other routes to HTTP(S)
+
+- iPXE (`snp.efi`) supports HTTP and HTTPS with public CAs. Changing `boot.ipxe` to `https://netboot.lambev.pro/…` is enough.
+- GRUB can also fetch over HTTP through U-Boot's network interface *(not tried)*.
+- UEFI HTTP Boot (`EFI_HTTP_BOOT`) is still off; it would let `efi_mgr` boot an EFI image straight from a URL.
 
 ## 8. Recovery, from least to most drastic
 
