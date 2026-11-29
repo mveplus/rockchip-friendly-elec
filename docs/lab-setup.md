@@ -19,7 +19,7 @@ flowchart LR
     kvm["JetKVM<br>10.37.22.50<br>+ DC power extension"]
 
     subgraph t6["NanoPC-T6 10.37.23.13"]
-        uboot["U-Boot in SPI<br>…-r8125phy-env-https"]
+        uboot["U-Boot in SPI<br>…-r8125phy-env-pci-https"]
         disk["NVMe: ESP (GRUB) + root<br>eMMC: fallback system"]
     end
 

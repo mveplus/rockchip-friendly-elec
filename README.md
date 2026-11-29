@@ -16,8 +16,8 @@ scripts reproduce it.
 
 | | Current state |
 |---|---|
-| **Firmware** | Our U-Boot v2026.07 in SPI NOR: Armbian's build + patches [0001](u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch) (RTL8125 PHY power-up) and [0002](u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch) (saved environment) + HTTPS for `wget`. Version `…-r8125phy-env-https` |
-| **Settings** | Saved in SPI: `boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=pci enum; bootflow scan -lb`; edit from Linux with `fw_setenv` |
+| **Firmware** | Our U-Boot v2026.07 in SPI NOR: Armbian's build + patches [0001](u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch) (RTL8125 PHY power-up), [0002](u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch) (saved environment), [0003](u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (custom boot-method order crash) + `PCI_INIT_R` (NICs visible to UEFI) + HTTPS for `wget`. Version `…-r8125phy-env-pci-https` |
+| **Settings** | Saved in SPI: `boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=bootflow scan -lb` (the default again); edit from Linux with `fw_setenv` |
 | **NVMe** | `p1` 512 MiB EFI system partition (GRUB), `p2` ext4 root: the main Armbian (Debian 13, vendor kernel 6.1) |
 | **Default boot** | U-Boot UEFI → GRUB (removable path `EFI/BOOT/BOOTAA64.EFI`) → kernel EFI stub. `boot.scr` is the fallback |
 | **Fallbacks** | NVMe → eMMC system → SD → PXE (`boot_targets`); the eMMC also keeps the original Armbian U-Boot |
@@ -89,10 +89,11 @@ Each was traced to its cause on the board (serial console, register reads, debug
 | U-Boot sees both NICs but never gets a link | U-Boot's `rtl8169` driver never powers up the RTL8125 PHY (BMCR power-down bit stays set) | patch **0001**, U-Boot in SPI | [netboot.md](docs/netboot.md#findings-2026-11-28-with-a-serial-console) |
 | Saved U-Boot settings are ignored | board code picks the env location before the board model is known, then overwrites `boot_targets` | patch **0002** | [u-boot.md](docs/u-boot.md#3-saved-boot-order-u-boot-environment-in-spi-nor) |
 | iPXE hangs after its banner | iPXE idles with `wfi`; U-Boot runs EFI apps with interrupts off, so it never wakes | iPXE built with `NAP_NULL` | [netboot.md](docs/netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29) |
-| iPXE exits with `Application failed, r = 2` | U-Boot's EFI starts during the boot scan, before PCIe exists, so the NIC gets no EFI handle | `bootcmd=pci enum; bootflow scan -lb` | [netboot.md](docs/netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29) |
+| iPXE exits with `Application failed, r = 2` | U-Boot's EFI starts during the boot scan, before PCIe exists, so the NIC gets no EFI handle | `CONFIG_PCI_INIT_R` in the build (always-on `t6` fragment; first worked around with `pci enum` in `bootcmd`) | [netboot.md](docs/netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29) |
 | After adding an ESP, U-Boot finds nothing on the NVMe | an ESP counts as "bootable", and then U-Boot scans only bootable partitions | root partition marked `LegacyBIOSBootable` | [boot-process.md](docs/boot-process.md#boot-methods-compiled-in) |
 | Kernel panic `Attempted to kill init! exitcode=0x00000200` | a `boot=` marker on the kernel command line makes initramfs-tools run a missing script | marker renamed `t6boot=` | [boot-process.md](docs/boot-process.md#6a-default-uefi--grub-since-2026-11-29) |
 | U-Boot HTTPS: `Certificate verification failed` | Let's Encrypt's ECDSA chain is signed with SHA-384, which U-Boot's mbedTLS lacked | `CONFIG_SHA384` in the `https` fragment | [boot-process.md](docs/boot-process.md#7-network-boot-paths) |
+| U-Boot resets in a loop: `"Synchronous Abort" handler … far 0x30` after `No more bootdevs` | with a custom order that puts a global method first (`bootmeths="efi_mgr script"`), U-Boot runs `script` as a global method with no device (NULL pointer); also in upstream `master` | patch **0003**: global methods go last, as in the default order | [u-boot.md](docs/u-boot.md#patch-0003-custom-boot-method-order-crash) |
 | Serial log silently empty during a power test | the sLogic adapter's receive side stalls | software USB re-plug on the Pi | [lab-setup.md](docs/lab-setup.md) |
 
 ## Documentation
@@ -129,7 +130,7 @@ Related repos: the MQTT broker, Caddy and split DNS live in `lambev-pro-tls` (`d
 - **Wi-Fi not detected.** The mini-PCIe slot's PCIe link never comes up (`PCIe Link Fail, LTSSM 0x3`, controller `fe180000`)
   in U-Boot or Linux; Bluetooth on the same card works over USB. Likely slot power/reset or device-tree setup.
 - **Report upstream:** iPXE's EFI idle (`wfi`) hangs under U-Boot; U-Boot registers only the EFI network device present at
-  EFI init; and the two U-Boot patches (rtl8169 to U-Boot, both to Armbian).
+  EFI init (we use `PCI_INIT_R`); patch 0003 (bootstd crash, present in upstream `master`); 0001 to U-Boot; all three to Armbian.
 - **Publish the HTTPS U-Boot** as a GPG-signed release (the current release is `…-r8125phy-env.1`, without HTTPS).
 - **Untested boot methods:** `efi_mgr` with a real UEFI boot entry, `extlinux`, U-Boot's own `pxe` method.
 - **HTTPS speed:** U-Boot's mbedTLS uses software AES (1.9 MiB/s); the ARMv8 crypto instructions would help.
@@ -155,8 +156,8 @@ board/grub/                    GRUB on the ESP: kernel args + vendor-DTB snippet
 board/fw_env.config            fw_printenv/fw_setenv config (SPI env @ 0xC00000)
 board/sshd_config.d/           sshd key-only drop-in
 u-boot/build-on-t6.sh          native, pinned U-Boot build (Armbian inputs + our patches, FRAGMENTS=...)
-u-boot/patches/                0001 RTL8125 PHY power-up, 0002 saved environment
-u-boot/config/                 build fragments (https) + ISRG Root X1 (DER)
+u-boot/patches/                0001 RTL8125 PHY power-up, 0002 saved environment, 0003 bootmeth order crash
+u-boot/config/                 build fragments: t6 (always: PCI_INIT_R), https (optional) + ISRG Root X1 (DER)
 netboot/                       rpi5-ai stack: proxyDHCP + TFTP, busybox HTTP :8081, TFTP tree
 netboot/ipxe/                  iPXE snp.efi build for U-Boot EFI (NAP_NULL, embedded chain script)
 tools/jetkvm.sh                host: T6 DC power via JetKVM over MQTT (status/on/off/cycle)

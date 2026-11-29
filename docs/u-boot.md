@@ -1,6 +1,7 @@
 # U-Boot on the NanoPC-T6: capabilities, inventory, environment, builds
 
-> Our U-Boot is Armbian's v2026.07 build plus two patches (RTL8125 PHY power-up, saved environment), built natively on the
+> Our U-Boot is Armbian's v2026.07 build plus three patches (RTL8125 PHY power-up, saved environment, custom boot-method order)
+> and `CONFIG_PCI_INIT_R`, built natively on the
 > T6 with [`u-boot/build-on-t6.sh`](../u-boot/build-on-t6.sh) and written to SPI NOR. Since 2026-11-29 it also has HTTPS
 > (`FRAGMENTS=https`). How it boots the system: [boot-process.md](boot-process.md); diagrams: [boot-flow.md](boot-flow.md).
 
@@ -25,8 +26,8 @@ reads its saved settings from SPI. While that area is blank, the built-in defaul
 
 Every place the board can boot from or read boot data from, checked by content and checksum rather than assumed.
 
-> **Changes since this inventory (2026-11-29):** SPI now holds `…-r8125phy-env-https` (sha256 `d67f0d58…`, section 4); the SPI
-> environment is in use (`boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=pci enum; bootflow scan -lb`, section 3); the NVMe is
+> **Changes since this inventory (2026-11-29):** SPI now holds `…-r8125phy-env-pci-https` (sha256 `94065640…`, section 4); the SPI
+> environment is in use (`boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=bootflow scan -lb`, section 3); the NVMe is
 > `p1` ESP (GRUB, default boot path) + `p2` root, and its raw area before p1 is still empty. Current layout and boot order:
 > [boot-process.md](boot-process.md).
 
@@ -76,8 +77,8 @@ Loading Environment from SPIFlash... SF: Detected w25q128fw with page size 256 B
 Scanning bootdev 'nvme#0.blk#1.bootdev':          # boot_targets=nvme mmc0 mmc1 pxe
 ```
 
-`bootcmd` is also saved in the env, as `pci enum; bootflow scan -lb` (2026-11-29; the previous value is in `~/bootcmd.before-20261129`
-on the T6). Enumerating PCIe before the boot scan gives U-Boot's EFI subsystem a network handle; without it, EFI netboot fails with `r = 2`.
+`bootcmd` was saved in the env as `pci enum; bootflow scan -lb` on 2026-11-29 (previous value in `~/bootcmd.before-20261129`
+on the T6), and set back to the default `bootflow scan -lb` the same evening, once `PCI_INIT_R` was in the build. Enumerating PCIe before the boot scan gives U-Boot's EFI subsystem a network handle; without it, EFI netboot fails with `r = 2`.
 
 With `boot_targets="mmc0 nvme mmc1 pxe"` U-Boot scans the eMMC first, runs its `boot.scr`, and the hook hands over to the NVMe, as expected.
 Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the env to return to the built-in defaults:
@@ -85,8 +86,9 @@ Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the en
 
 ## 4. Published binaries
 
-> **Running since 2026-11-29: `…-r8125phy-env-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256 `d67f0d58…`):
-> the release below plus HTTPS for `wget` (mbedTLS, built-in ISRG Root X1, SHA-384). Not published as a release yet, because releases
+> **Running since 2026-11-29 (evening): `…-r8125phy-env-pci-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256
+> `94065640…`): the release below plus patch 0003, `PCI_INIT_R` and HTTPS for `wget` (mbedTLS, built-in ISRG Root X1, SHA-384).
+> Earlier that day: `…-r8125phy-env-https` (`d67f0d58…`). Not published as a release yet, because releases
 > are GPG-signed by the maintainer. Previous SPI content: `~/build/out/spi-backup-20261129-before-https.bin` on the T6.
 > Details and tests: [docs/boot-process.md](boot-process.md), section 7.
 
@@ -97,7 +99,7 @@ public key at https://github.com/mveplus.gpg). [`u-boot/build-on-t6.sh`](../u-bo
 The build embeds a timestamp, so rebuilt hashes differ.
 
 
-### Optional build fragments
+### Build fragments
 
 `FRAGMENTS="<name> …" u-boot/build-on-t6.sh` merges [`u-boot/config/<name>.config`](../u-boot/config/) into the Armbian
 `.config`, adds `-<name>` to the version string, and **fails** if any option in the fragment doesn't survive `olddefconfig`
@@ -105,6 +107,7 @@ The build embeds a timestamp, so rebuilt hashes differ.
 
 | Fragment | Adds | Notes |
 |---|---|---|
+| `t6` (always) | `PCI_INIT_R` | PCIe enumerated right after relocation, so the RTL8125s exist when UEFI starts; no version suffix of its own, the base version says `-pci` |
 | `https` | mbedTLS, `WGET_HTTPS`, built-in ISRG Root X1 (DER), `SHA384` | verification required by default; ~1.9 MiB/s; see [boot-process.md section 7](boot-process.md#7-network-boot-paths) |
 
 ### Testing a build before flashing
@@ -112,3 +115,32 @@ The build embeds a timestamp, so rebuilt hashes differ.
 Start the new U-Boot proper from the running one (`wget 0x00800000 …/u-boot.bin; go 0x00800000`); SPI stays untouched and
 a power cycle undoes it. Details: [boot-process.md](boot-process.md#testing-a-u-boot-build-before-flashing-it).
 Flashing: back up `/dev/mtd0` with `dd`, `flashcp -v u-boot-rockchip-spi.bin /dev/mtd0`, compare the read-back sha256.
+
+### Patch 0003: custom boot-method order crash
+
+[`0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch`](../u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch)
+
+Found 2026-11-29 while testing `bootmeths="efi_mgr script"`, saved in the environment. The board reset in a loop:
+
+```
+** Booting bootflow '<NULL>' with efi_mgr
+Boot failed (err=-14)
+No more bootdevs
+"Synchronous Abort" handler, esr 0x96000010, far 0x30
+elr: 000000000083f0dc lr : 000000000080d4a0 (reloc)
+Resetting CPU ...
+```
+
+- `addr2line` on the build: the crash is in `dev_get_parent()` (`drivers/core/device.c:1084`), called from
+  `script_read_bootflow()` (`boot/bootmeth_script.c:157`) with `bflow->dev == NULL`. `far 0x30` is the offset of `parent` in
+  `struct udevice`.
+- Why: with an explicit order, `bootmeth_setup_iter_order()` copies the list as given and sets `first_glob_method` to the index
+  of the first global method. The iterator treats everything from that index on as global, which only holds if global methods
+  come last, as in the default order. With `efi_mgr` first, `script` ran as a global method, without a device.
+- Not caused by our changes: the previous build (without `PCI_INIT_R`) crashes the same way. Upstream `master` has the same code.
+- Fix: keep the user's order within each group, but put the global methods after the normal ones. Global methods still run
+  first, as before.
+- Tested from RAM, then from SPI: with `bootmeths="efi_mgr script"` saved, the board runs `efi_mgr`, then the hook, then an
+  EFI netboot (`netboot=efi-ipxe`).
+- Recovering from the loop without the patch: stop at the prompt over serial (the logger's `.interrupt` flag), then
+  `env delete bootmeths; saveenv; reset`.

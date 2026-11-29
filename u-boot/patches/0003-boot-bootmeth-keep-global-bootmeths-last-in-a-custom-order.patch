@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NanoPC-T6 bring-up <noreply@localhost>
+Date: Sun, 29 Nov 2026 19:00:00 +0000
+Subject: [PATCH] boot: bootmeth: keep global bootmeths last in a custom order
+
+With an explicit bootmeth order (the "bootmeths" environment variable or
+"bootmeth order"), bootmeth_setup_iter_order() copies the list as given
+and sets first_glob_method to the index of the first global bootmeth.
+The iterator then treats every bootmeth from that index onwards as
+global. The default ordering puts the global bootmeths last, so this
+holds there, but a custom order such as "efi_mgr script" makes
+first_glob_method 0. 'script' is then run as a global bootmeth with no
+bootdev, script_read_bootflow() calls dev_get_parent(NULL) and U-Boot
+takes a synchronous abort (far 0x30) right after "No more bootdevs".
+With bootmeths saved in the environment the board resets in a loop.
+
+Keep the user's order within each group, but move the global bootmeths
+after the normal ones, like the default ordering does. Global bootmeths
+still run first, as before; only the array order changes.
+
+Tested on FriendlyElec NanoPC-T6 (RK3588), U-Boot v2026.07:
+bootmeths="efi_mgr script" crashed and reset before this change and now
+runs efi_mgr, then boot.scr from the NVMe.
+---
+ boot/bootmeth-uclass.c | 55 +++++++++++++++++++++++++++++-------------
+ 1 file changed, 39 insertions(+), 16 deletions(-)
+
+diff --git a/boot/bootmeth-uclass.c b/boot/bootmeth-uclass.c
+index c841dd0d..251f561e 100644
+--- a/boot/bootmeth-uclass.c
++++ b/boot/bootmeth-uclass.c
+@@ -142,25 +142,48 @@ int bootmeth_setup_iter_order(struct bootflow_iter *iter, bool include_global)
+ 		       count * sizeof(struct udevice *));
+ 
+ 		if (IS_ENABLED(CONFIG_BOOTMETH_GLOBAL)) {
+-			for (i = 0; i < count; i++) {
+-				struct udevice *dev = order[i];
+-				struct bootmeth_uc_plat *ucp;
+-				bool is_global;
+-
+-				ret = device_probe(dev);
+-				if (ret) {
+-					ret = log_msg_ret("probe", ret);
+-					goto err_order;
+-				}
++			struct udevice **sorted;
++			int upto, pass;
+ 
+-				ucp = dev_get_uclass_plat(dev);
+-				is_global = ucp->flags &
+-					BOOTMETHF_GLOBAL;
+-				if (is_global) {
+-					iter->first_glob_method = i;
+-					break;
++			/*
++			 * The iterator treats every bootmeth from
++			 * first_glob_method onwards as global, so the global
++			 * ones must come last, as in the default ordering
++			 * below. Keep the user's order within each group but
++			 * move the global bootmeths to the end. Otherwise an
++			 * ordering such as "efi_mgr script" runs 'script' as a
++			 * global bootmeth, with no bootdev, and crashes.
++			 */
++			sorted = calloc(count, sizeof(struct udevice *));
++			if (!sorted) {
++				ret = log_msg_ret("sort", -ENOMEM);
++				goto err_order;
++			}
++			for (pass = 0, upto = 0; pass < 2; pass++) {
++				for (i = 0; i < count; i++) {
++					struct udevice *dev = order[i];
++					struct bootmeth_uc_plat *ucp;
++					bool is_global;
++
++					ret = device_probe(dev);
++					if (ret) {
++						free(sorted);
++						ret = log_msg_ret("probe", ret);
++						goto err_order;
++					}
++
++					ucp = dev_get_uclass_plat(dev);
++					is_global = ucp->flags &
++						BOOTMETHF_GLOBAL;
++					if (pass ? !is_global : is_global)
++						continue;
++					if (pass && iter->first_glob_method < 0)
++						iter->first_glob_method = upto;
++					sorted[upto++] = dev;
+ 				}
+ 			}
++			memcpy(order, sorted, count * sizeof(struct udevice *));
++			free(sorted);
+ 		}
+ 	} else {
+ 		struct udevice *dev;
+-- 
+2.47.3
+

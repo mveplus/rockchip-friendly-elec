@@ -1,4 +1,4 @@
-# NanoPC-T6 boot flow: before and after the two U-Boot patches
+# NanoPC-T6 boot flow: before and after the U-Boot patches
 
 Diagrams of the boot chain on the NanoPC-T6 as it was after flashing Armbian, and as it is now with the patched U-Boot
 in SPI NOR. Background and logs are in [u-boot.md](u-boot.md), [netboot.md](netboot.md) and the [serial console excerpts](serial-console-excerpts.log).
@@ -6,6 +6,7 @@ The full boot sequence from ROM to Linux, including the EFI/GRUB path added on 2
 
 - **Patch 0001** [`net: rtl8169: power up RTL8125 PHY on start`](../u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch)
 - **Patch 0002** [`board: nanopi6-series: honour saved environment on the T6`](../u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch)
+- **Patch 0003** [`boot: bootmeth: keep global bootmeths last in a custom order`](../u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (2026-11-29; plus `CONFIG_PCI_INIT_R`, see [u-boot.md](u-boot.md#build-fragments))
 
 ## 1. Before: Armbian 26.11.3 as flashed
 
@@ -166,8 +167,8 @@ the SPL also compiles this file and has no `env_valid`.
 ```mermaid
 flowchart LR
     subgraph SPI["SPI NOR W25Q128FW 16 MiB"]
-        s1["0 – 3.7 MiB<br/>patched U-Boot …-r8125phy-env-https"]
-        s2["12 MiB, 128 KiB: U-Boot env<br/>boot_targets=nvme mmc0 mmc1 pxe<br/>bootcmd=pci enum; bootflow scan -lb"]
+        s1["0 – 3.7 MiB<br/>patched U-Boot …-r8125phy-env-pci-https"]
+        s2["12 MiB, 128 KiB: U-Boot env<br/>boot_targets=nvme mmc0 mmc1 pxe<br/>bootcmd=bootflow scan -lb"]
     end
     subgraph NVME["NVMe WD SN750 500 GB"]
         n1["p1 ESP FAT32 512 MiB<br/>EFI/BOOT/BOOTAA64.EFI (GRUB)<br/>ubootefi.var"]

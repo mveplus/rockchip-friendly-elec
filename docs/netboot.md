@@ -130,7 +130,12 @@ and a throwaway trace patch. There were two separate bugs:
    runs only at that point, so with no NIC yet there is no EFI network handle, U-Boot can't resolve the image's device path,
    and iPXE's `efi_init` fails with `could not get loaded image's device path` (`EFI_INVALID_PARAMETER` = 2). Reproduced at the
    prompt with `efidebug dh` before `pci enum` (0 network handles, same `r = 2`).
-   **Fix:** saved env `bootcmd=pci enum; bootflow scan -lb` (see section 12). Local boots are unaffected.
+   **Workaround (first):** saved env `bootcmd=pci enum; bootflow scan -lb`.
+   **Fix (since 2026-11-29 evening):** `CONFIG_PCI_INIT_R=y` in the always-on `t6` build fragment, so PCIe is enumerated right
+   after U-Boot starts. U-Boot now prints `Net: eth0: eth_rtl8169, eth1: eth_rtl8169` (was `No ethernet found`), `efidebug dh`
+   shows the network handle before anything else has run, and `bootcmd` is back to the default `bootflow scan -lb`.
+   Verified with `bootmeths="efi_mgr script"` (EFI started by `efi_mgr` before the hook): iPXE configures `net0`, Linux has
+   `netboot=efi-ipxe`.
 
 Smaller fixes: the main DHCP's `next-server` is the router, so [`boot.ipxe`](../netboot/tftp/boot.ipxe) and the embedded script
 prefer `${proxydhcp/next-server}`. The U-Boot SNP rejects `StationAddress`/`ReceiveFilters` (`Unsupported`), which iPXE tolerates.

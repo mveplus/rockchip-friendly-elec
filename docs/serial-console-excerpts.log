@@ -163,3 +163,27 @@ netboot: fetching from https://netboot.lambev.pro
 Starting kernel ...
 # /proc/cmdline: ... netboot=https-uboot
 # negative: https://10.37.22.1/ (self-signed) -> Certificate verification failed
+
+## 13. PCI_INIT_R: the NICs exist before UEFI starts (U-Boot ...-r8125phy-env-pci-https)
+Net:   eth0: eth_rtl8169, eth1: eth_rtl8169        # before: "Net:   No ethernet found."
+=> efidebug dh                                     # first command, no pci enum / dhcp yet
+   ... 1 x "Simple Network"                        # before: 0 (the cause of "r = 2")
+
+## 14. Boot loop with bootmeths="efi_mgr script" saved in the env (before patch 0003)
+** Booting bootflow '<NULL>' with efi_mgr
+Boot failed (err=-14)
+No more bootdevs
+"Synchronous Abort" handler, esr 0x96000010, far 0x30
+elr: 000000000083f0dc lr : 000000000080d4a0 (reloc)
+Resetting CPU ...
+# addr2line: dev_get_parent() drivers/core/device.c:1084 <- script_read_bootflow() boot/bootmeth_script.c:157 (bflow->dev == NULL)
+
+## 15. Same setting after patch 0003, EFI netboot through the hook, bootcmd default (no "pci enum")
+** Booting bootflow '<NULL>' with efi_mgr
+** Booting bootflow 'nvme#0.blk#1.bootdev.part_2' with script
+netboot: mode=efi server=10.37.22.2
+Booting /arm64\snp.efi
+Configuring (net0 2a:f2:18:b1:29:d2)...... ok
+tftp://10.37.22.2/boot.ipxe... ok
+EFI stub: Booting Linux Kernel...
+# /proc/cmdline: ... netboot=efi-ipxe

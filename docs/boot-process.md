@@ -59,14 +59,15 @@ SPL checks the sha256 of each part (`## Checking hash(es) for Image atf-1 … u-
 | U-Boot environment | `0xC00000`, 128 KiB (`ENV_OFFSET`, `ENV_SIZE`) | none |
 
 The SPI image (`u-boot-rockchip-spi.bin`) is 3.5 MiB (3.7 MiB with the `https` fragment; flashed 2026-11-29, sha256 `d67f0d58…`,
-version `…-r8125phy-env-https`). Written with `flashcp`; to go back to the eMMC loader, erase SPI ([netboot.md](netboot.md)).
+version `…-r8125phy-env-https`; since the same evening `…-r8125phy-env-pci-https`, sha256 `94065640…`, with `PCI_INIT_R` and patch 0003). Written with `flashcp`; to go back to the eMMC loader, erase SPI ([netboot.md](netboot.md)).
 
 ## 5. U-Boot: environment, bootcmd, bootstd
 
 1. `Loading Environment from SPIFlash… OK`: the saved env, editable from Linux with `fw_printenv`/`fw_setenv` (patch 0002 makes it stick).
 2. `bootdelay=1`. A key press (or `serial-console.py`'s `.interrupt` flag) stops at the `=>` prompt.
-3. `bootcmd=pci enum; bootflow scan -lb`. `pci enum` must come first: U-Boot's EFI layer registers only network devices
-   that exist when it starts, and the RTL8125s are PCIe devices ([netboot.md](netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29)).
+3. `bootcmd=bootflow scan -lb` (U-Boot's default). PCIe is enumerated earlier, right after U-Boot starts (`CONFIG_PCI_INIT_R`,
+   always on in our build): U-Boot's EFI layer registers only network devices that exist when it starts, and the RTL8125s
+   are PCIe devices. Until that build, `bootcmd` began with `pci enum;` as a workaround ([netboot.md](netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29)).
 4. **bootstd** (`bootflow scan`) first runs the *global* boot methods once, then walks `boot_targets` (`nvme mmc0 mmc1 pxe`)
    and tries each boot method on each device. The first one that boots wins.
 
@@ -152,7 +153,11 @@ If the ESP or GRUB fails, bootstd moves on to `script` on p2 (or forced with `bo
 | `efi_mgr` | only UEFI boot entries (`efidebug boot add` at the prompt) | |
 | `extlinux`, `pxe` | the other built-in methods | |
 
-For one boot only, at the prompt: `setenv bootmeths script; bootflow scan -lb` (add `pci enum;` first if a network method is involved).
+For one boot only, at the prompt: `setenv bootmeths script; bootflow scan -lb`.
+
+Any order works since patch 0003 (for example `efi_mgr script`, which starts UEFI before the hook, like the default path does).
+Without that patch, an order that lists a global method (`efi_mgr`, `vbe_simple`) before a normal one crashes U-Boot, and
+saved in the environment it makes the board reset in a loop: see [u-boot.md](u-boot.md#patch-0003-custom-boot-method-order-crash).
 `boot_targets` picks the devices the same way, for example `setenv boot_targets mmc0` for the eMMC system.
 
 ### 6d. EFI bootloader options

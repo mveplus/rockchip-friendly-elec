@@ -32,18 +32,19 @@ for p in $(ls $P/*.patch | sort) $(ls $P/board_friendlyelec-rk3588/*.patch | sor
   patch -p1 -s --no-backup-if-mismatch < "$p"; echo "applied $(basename "$p")"
 done
 cp "$(dirname "$PATCHES")/armbian-26.11.3-friendlyelec-rk3588.config" .config   # Armbian 26.11.3 package .config
-sed -i 's/^CONFIG_LOCALVERSION="\(.*\)"/CONFIG_LOCALVERSION="\1-r8125phy-env"/' .config
-# Optional config fragments from u-boot/config/<name>.config, e.g. FRAGMENTS="https".
-# Each adds -<name> to the version string; every option it sets must survive olddefconfig.
+sed -i 's/^CONFIG_LOCALVERSION="\(.*\)"/CONFIG_LOCALVERSION="\1-r8125phy-env-pci"/' .config
+# Config fragments from u-boot/config/<name>.config. "t6" (board fixes, e.g. PCI_INIT_R) is always
+# applied and is what "-pci" in the version means; optional ones via FRAGMENTS="https" each add -<name>.
+# Every option a fragment sets must survive olddefconfig (checked below).
 CFG=$(dirname "$PATCHES")/config
-for f in ${FRAGMENTS:-}; do
+for f in t6 ${FRAGMENTS:-}; do
   scripts/kconfig/merge_config.sh -m -O . .config "$CFG/$f.config" >/dev/null
-  sed -i "s/^CONFIG_LOCALVERSION=\"\(.*\)\"/CONFIG_LOCALVERSION=\"\1-$f\"/" .config
+  [ "$f" = t6 ] || sed -i "s/^CONFIG_LOCALVERSION=\"\(.*\)\"/CONFIG_LOCALVERSION=\"\1-$f\"/" .config
 done
 # A relative WGET_BUILTIN_CACERT_PATH is resolved against u-boot/config/ (kept out of the source tree).
 sed -i "s|^CONFIG_WGET_BUILTIN_CACERT_PATH=\"\([^/][^\"]*\)\"|CONFIG_WGET_BUILTIN_CACERT_PATH=\"$CFG/\1\"|" .config
 make -s olddefconfig
-for f in ${FRAGMENTS:-}; do
+for f in t6 ${FRAGMENTS:-}; do
   grep -E '^CONFIG_[A-Z0-9_]+=' "$CFG/$f.config" | while read -r l; do
     case $l in CONFIG_WGET_BUILTIN_CACERT_PATH=*) continue;; esac   # rewritten to an absolute path above
     grep -qxF "$l" .config || { echo "fragment $f: '$l' not in final .config (dependency?)" >&2; exit 1; }
