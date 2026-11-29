@@ -1,6 +1,7 @@
 # U-Boot on the NanoPC-T6: capabilities, inventory, environment, builds
 
-> Our U-Boot is Armbian's v2026.07 build plus three patches (RTL8125 PHY power-up, saved environment, custom boot-method order)
+> Our U-Boot is Armbian's v2026.07 build plus four patches (RTL8125 PHY power-up, saved environment, custom boot-method order,
+> ESP on NVMe)
 > and `CONFIG_PCI_INIT_R`, built natively on the
 > T6 with [`u-boot/build-on-t6.sh`](../u-boot/build-on-t6.sh) and written to SPI NOR. Since 2026-11-29 it also has HTTPS
 > (`FRAGMENTS=https`). How it boots the system: [boot-process.md](boot-process.md); diagrams: [boot-flow.md](boot-flow.md).
@@ -26,8 +27,8 @@ reads its saved settings from SPI. While that area is blank, the built-in defaul
 
 Every place the board can boot from or read boot data from, checked by content and checksum rather than assumed.
 
-> **Changes since this inventory (2026-11-29):** SPI now holds `…-r8125phy-env-pci-https` (sha256 `94065640…`, section 4); the SPI
-> environment is in use (`boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=bootflow scan -lb`, section 3); the NVMe is
+> **Changes since this inventory (2026-11-29):** SPI now holds `…-r8125phy-env-pci-https` (sha256 `0cebd960…`, section 4); the SPI
+> environment is in use (`boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=bootflow scan -lb`, `tftpserverip=10.37.22.2`, section 3); the NVMe is
 > `p1` ESP (GRUB, default boot path) + `p2` root, and its raw area before p1 is still empty. Current layout and boot order:
 > [boot-process.md](boot-process.md).
 
@@ -87,8 +88,8 @@ Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the en
 ## 4. Published binaries
 
 > **Running since 2026-11-29 (evening): `…-r8125phy-env-pci-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256
-> `94065640…`): the release below plus patch 0003, `PCI_INIT_R` and HTTPS for `wget` (mbedTLS, built-in ISRG Root X1, SHA-384).
-> Earlier that day: `…-r8125phy-env-https` (`d67f0d58…`). Not published as a release yet, because releases
+> `0cebd960…`): the release below plus patches 0003 and 0004, `PCI_INIT_R` and HTTPS for `wget` (mbedTLS, built-in ISRG Root X1,
+> SHA-384). Earlier that day: `…-r8125phy-env-https` (`d67f0d58…`), then the same without 0004 (`94065640…`). Not published as a release yet, because releases
 > are GPG-signed by the maintainer. Previous SPI content: `~/build/out/spi-backup-20261129-before-https.bin` on the T6.
 > Details and tests: [docs/boot-process.md](boot-process.md), section 7.
 
@@ -144,3 +145,21 @@ Resetting CPU ...
   EFI netboot (`netboot=efi-ipxe`).
 - Recovering from the loop without the patch: stop at the prompt over serial (the logger's `.interrupt` flag), then
   `env delete bootmeths; saveenv; reset`.
+
+### Patch 0004: UEFI finds the ESP on NVMe
+
+[`0004-efi_loader-scan-NVMe-before-registering-disks.patch`](../u-boot/patches/0004-efi_loader-scan-NVMe-before-registering-disks.patch)
+
+- **Symptom:** a UEFI boot entry created with `efidebug boot add` was ignored on the next boot and then deleted. U-Boot printed
+  `Cannot persist EFI variables without system partition`, although the ESP is on the NVMe.
+- **Cause:** `efi_init_obj_list()` calls `efi_disks_register()`, which probes the block devices that exist, so that
+  `efi_init_variables()` can load `ubootefi.var` from the ESP. An NVMe namespace only gets a block device once its controller is
+  probed (`nvme scan`, or bootstd's NVMe hunter), and the global `efi_mgr` method starts UEFI before any device is hunted. UEFI
+  then runs with only the automatic boot options, and when the NVMe is scanned later in the same boot, the in-memory variables
+  are written back to the ESP, deleting the saved entries.
+- **Fix:** `efi_disks_register()` calls `nvme_scan_namespace()` first (when `CONFIG_NVME` is set). It costs nothing unless UEFI
+  starts. The same code is in upstream `master`.
+- **Workaround before the fix:** `bootcmd=nvme scan; bootflow scan -lb`.
+- **Tested:** from RAM with the built-in default `bootcmd` (the first command, `efidebug boot dump`, already lists the saved
+  `Boot0002 GRUB`), then from SPI (sha256 `0cebd960…`) with `bootcmd=bootflow scan -lb`: two unattended reboots through
+  `Boot0002`, `BootCurrent 0002`, no warning.

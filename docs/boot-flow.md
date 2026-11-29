@@ -7,6 +7,7 @@ The full boot sequence from ROM to Linux, including the EFI/GRUB path added on 2
 - **Patch 0001** [`net: rtl8169: power up RTL8125 PHY on start`](../u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch)
 - **Patch 0002** [`board: nanopi6-series: honour saved environment on the T6`](../u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch)
 - **Patch 0003** [`boot: bootmeth: keep global bootmeths last in a custom order`](../u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (2026-11-29; plus `CONFIG_PCI_INIT_R`, see [u-boot.md](u-boot.md#build-fragments))
+- **Patch 0004** [`efi_loader: scan NVMe before registering disks`](../u-boot/patches/0004-efi_loader-scan-NVMe-before-registering-disks.patch) (2026-11-29)
 
 ## 1. Before: Armbian 26.11.3 as flashed
 
@@ -168,7 +169,7 @@ the SPL also compiles this file and has no `env_valid`.
 flowchart LR
     subgraph SPI["SPI NOR W25Q128FW 16 MiB"]
         s1["0 – 3.7 MiB<br/>patched U-Boot …-r8125phy-env-pci-https"]
-        s2["12 MiB, 128 KiB: U-Boot env<br/>boot_targets=nvme mmc0 mmc1 pxe<br/>bootcmd=bootflow scan -lb"]
+        s2["12 MiB, 128 KiB: U-Boot env<br/>boot_targets=nvme mmc0 mmc1 pxe<br/>bootcmd=bootflow scan -lb<br/>tftpserverip=10.37.22.2"]
     end
     subgraph NVME["NVMe WD SN750 500 GB"]
         n1["p1 ESP FAT32 512 MiB<br/>EFI/BOOT/BOOTAA64.EFI (GRUB)<br/>ubootefi.var"]

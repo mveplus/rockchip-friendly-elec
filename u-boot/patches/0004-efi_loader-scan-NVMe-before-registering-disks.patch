@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NanoPC-T6 bring-up <noreply@localhost>
+Date: Sun, 29 Nov 2026 20:00:00 +0000
+Subject: [PATCH] efi_loader: scan NVMe before registering disks
+
+efi_disks_register() probes the existing block devices so that the EFI
+system partition is known before efi_init_variables() loads the UEFI
+variables from it (EFI_VARIABLE_FILE_STORE). NVMe namespaces only get a
+block device once their controller is probed, which normally happens on
+demand ("nvme scan" or the NVMe bootdev hunter). With bootstd, the
+global efi_mgr bootmeth initialises UEFI before any bootdev is hunted,
+so an ESP on NVMe is not found:
+
+  Cannot persist EFI variables without system partition
+
+The boot manager then sees only the automatic boot options, ignores the
+saved BootOrder/Boot#### entries, and once the NVMe is scanned later in
+the same boot it writes the in-memory variables back to the ESP,
+deleting the saved entries.
+
+Probe the NVMe controllers before collecting the block devices.
+
+Tested on FriendlyElec NanoPC-T6 (RK3588, ESP on NVMe, CONFIG_PCI_INIT_R):
+with bootcmd "bootflow scan -lb", efi_mgr now boots a saved Boot####
+entry and the entry survives reboots. Before, the same setup needed
+"nvme scan" in bootcmd.
+---
+ lib/efi_loader/efi_disk.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/lib/efi_loader/efi_disk.c b/lib/efi_loader/efi_disk.c
+index 4a3ace3a..91ec9154 100644
+--- a/lib/efi_loader/efi_disk.c
++++ b/lib/efi_loader/efi_disk.c
+@@ -19,6 +19,7 @@
+ #include <log.h>
+ #include <part.h>
+ #include <malloc.h>
++#include <nvme.h>
+ 
+ struct efi_system_partition efi_system_partition = {
+ 	.uclass_id = UCLASS_INVALID,
+@@ -876,6 +877,20 @@ efi_status_t efi_disks_register(void)
+ {
+ 	struct udevice *dev;
+ 
++	/*
++	 * NVMe namespaces only get a block device once their controller is
++	 * probed, which normally happens on demand ("nvme scan" or the bootdev
++	 * hunter). The UEFI boot manager runs before that, so an ESP on NVMe
++	 * was not found, UEFI variables could not be loaded from it, and the
++	 * in-memory set later overwrote the file. Probe the controllers first.
++	 */
++	if (IS_ENABLED(CONFIG_NVME)) {
++		int ret = nvme_scan_namespace();
++
++		if (ret)
++			log_warning("NVMe scan failed (%dE)\n", ret);
++	}
++
+ 	uclass_foreach_dev_probe(UCLASS_BLK, dev) {
+ 	}
+ 
+-- 
+2.47.3
+

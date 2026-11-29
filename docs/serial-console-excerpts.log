@@ -212,3 +212,9 @@ TFTP from server 10.37.22.2; our IP address is 10.37.23.14
 TFTP error: 256 (file /srv/tftp/pxelinux.cfg/01-2a-f2-18-b1-29-d2 not found for 10.37.23.14)
 ...                                                                # pxelinux search ends at "default"
 # /proc/cmdline: ... netboot=pxe-uboot
+
+## 19. Patch 0004: default bootcmd (no "nvme scan"), UEFI boot entry used and kept
+U-Boot 2026.07_armbian-2026.07-Sece3-P196e-Hc922-V9adf-Bd800-R448a-r8125phy-env-pci-https-dirty
+** Booting bootflow '<NULL>' with efi_mgr
+Booting: Label: GRUB Device path: /HD(1,GPT,453a8a32-8273-4ae5-8c02-f6e22928bb25,0x8000,0x100000)/\EFI\BOOT\BOOTAA64.EFI
+# no "Cannot persist EFI variables" line; Linux: BootCurrent 0002, BootOrder 0002 0000 0001 (two reboots)

@@ -59,14 +59,15 @@ SPL checks the sha256 of each part (`## Checking hash(es) for Image atf-1 … u-
 | U-Boot environment | `0xC00000`, 128 KiB (`ENV_OFFSET`, `ENV_SIZE`) | none |
 
 The SPI image (`u-boot-rockchip-spi.bin`) is 3.5 MiB (3.7 MiB with the `https` fragment; flashed 2026-11-29, sha256 `d67f0d58…`,
-version `…-r8125phy-env-https`; since the same evening `…-r8125phy-env-pci-https`, sha256 `94065640…`, with `PCI_INIT_R` and patch 0003). Written with `flashcp`; to go back to the eMMC loader, erase SPI ([netboot.md](netboot.md)).
+version `…-r8125phy-env-https`; since the same evening `…-r8125phy-env-pci-https` with `PCI_INIT_R` and patches 0003/0004,
+sha256 `0cebd960…`). Written with `flashcp`; to go back to the eMMC loader, erase SPI ([netboot.md](netboot.md)).
 
 ## 5. U-Boot: environment, bootcmd, bootstd
 
 1. `Loading Environment from SPIFlash… OK`: the saved env, editable from Linux with `fw_printenv`/`fw_setenv` (patch 0002 makes it stick).
 2. `bootdelay=1`. A key press (or `serial-console.py`'s `.interrupt` flag) stops at the `=>` prompt.
-3. `bootcmd=nvme scan; bootflow scan -lb`. `nvme scan` makes the NVMe and its ESP known before the boot scan starts UEFI, so
-   `efi_mgr` can load and save UEFI variables (see the `efi_mgr` notes below). PCIe itself is enumerated earlier, right after U-Boot starts (`CONFIG_PCI_INIT_R`,
+3. `bootcmd=bootflow scan -lb` (U-Boot's default). When UEFI starts, it now scans the NVMe first (patch 0004), so `efi_mgr`
+   finds the ESP and can load and save UEFI variables (see the `efi_mgr` notes below). PCIe itself is enumerated earlier, right after U-Boot starts (`CONFIG_PCI_INIT_R`,
    always on in our build): U-Boot's EFI layer registers only network devices that exist when it starts, and the RTL8125s
    are PCIe devices. Until that build, `bootcmd` began with `pci enum;` as a workaround ([netboot.md](netboot.md#efi-netboot-with-ipxe-fixed-2026-11-29)).
 4. **bootstd** (`bootflow scan`) first runs the *global* boot methods once, then walks `boot_targets` (`nvme mmc0 mmc1 pxe`)
@@ -108,13 +109,14 @@ U-Boot can only load and save that file if the ESP's disk is known when UEFI sta
 2. **Pitfall:** with `bootcmd=bootflow scan -lb`, `efi_mgr` starts UEFI *before* the NVMe is scanned (`Cannot persist EFI
    variables without system partition`). It sees only automatic entries, and later in the same boot, once the NVMe is scanned,
    it writes those in-memory variables back to the ESP. **That deleted `Boot0002`.**
-3. With `bootcmd=nvme scan; bootflow scan -lb`, two unattended reboots booted through the entry (`Booting: Label: GRUB`).
-   Linux reports `BootCurrent 0002`, `BootOrder 0002 0000 0001` (`/sys/firmware/efi/efivars`).
+3. First workaround: `bootcmd=nvme scan; bootflow scan -lb`. **Firmware fix:** patch 0004 makes UEFI scan the NVMe before it
+   registers disks and loads the variables. With the default `bootcmd=bootflow scan -lb`, two unattended reboots booted
+   through the entry (`Booting: Label: GRUB`), with no `Cannot persist` warning. Linux reports `BootCurrent 0002`,
+   `BootOrder 0002 0000 0001` (`/sys/firmware/efi/efivars`).
 
 Entries can only be made at the prompt: Linux can read them but not write them, because U-Boot doesn't support setting
 variables at runtime. That's why GRUB is also installed with `--no-nvram` at the removable path, which the `efi` method finds
-if there's no entry. Candidate firmware fix, like `PCI_INIT_R` for the NICs: scan the NVMe before UEFI starts, instead of
-relying on `bootcmd`.
+if there's no entry.
 
 **`extlinux`, tested 2026-11-29:** with [`board/extlinux/extlinux.conf.example`](../board/extlinux/extlinux.conf.example)
 at `/boot/extlinux/extlinux.conf` on p2 and `bootmeths=extlinux`, U-Boot listed `extlinux ready nvme 2
@@ -127,7 +129,8 @@ server (the router) and only sets `tftpserverip` if the reply names a *different
 every `pxelinux.cfg` lookup goes to `10.37.22.1` and times out. TFTP prefers `tftpserverip`, and DHCP never clears it, so
 `setenv tftpserverip 10.37.22.2` is enough (no router change needed). U-Boot then walks the standard search
 (`pxelinux.cfg/01-<mac>`, the hex IP shortened step by step, `default`), loads `default` from the Pi and boots
-(`netboot=pxe-uboot`). Not saved in the environment yet. It needs `netboot-pxe` (TFTP) running on rpi5-ai.
+(`netboot=pxe-uboot`). **Saved in the environment** (`tftpserverip=10.37.22.2`); it needs `netboot-pxe` (TFTP) running on
+rpi5-ai, which now runs permanently.
 
 **Pitfall: "bootable" GPT partitions.** U-Boot treats a GPT partition as bootable if it is an EFI system partition *or* has
 the `LegacyBIOSBootable` attribute. If any partition is bootable, bootstd scans **only** the bootable ones; if none is, it
@@ -177,7 +180,7 @@ If the ESP or GRUB fails, bootstd moves on to `script` on p2 (or forced with `bo
 | `efi` | only the removable-path EFI loader (GRUB) | |
 | `efi_mgr` | only UEFI boot entries (`efidebug boot add` at the prompt) | yes, `Boot0002 GRUB` |
 | `extlinux` | `extlinux.conf` ([example](../board/extlinux/extlinux.conf.example)) | yes, `t6boot=extlinux` |
-| `pxe` | U-Boot's own PXE (needs `tftpserverip=10.37.22.2`) | yes, `netboot=pxe-uboot` |
+| `pxe` | U-Boot's own PXE (uses the saved `tftpserverip=10.37.22.2`) | yes, `netboot=pxe-uboot` |
 
 For one boot only, at the prompt: `setenv bootmeths script; bootflow scan -lb`.
 
