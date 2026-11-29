@@ -87,16 +87,22 @@ Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the en
 
 ## 4. Published binaries
 
-> **Running since 2026-11-29 (late evening): `…-r8125phy-env-pci-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256
-> `8ba3dac5…`): the release below plus patches 0003, 0004 and 0005, `PCI_INIT_R` and HTTPS for `wget` (mbedTLS, built-in ISRG Root X1,
-> SHA-384, AES-GCM on the ARMv8 Crypto Extensions). Before it: the published `0cebd960…` (same without 0005). Earlier that day: `…-r8125phy-env-https` (`d67f0d58…`), then the same without 0004 (`94065640…`). Not published as a release yet, because releases
-> are GPG-signed by the maintainer. Previous SPI content: `~/build/out/spi-backup-20261129-before-https.bin` on the T6.
-> Details and tests: [docs/boot-process.md](boot-process.md), section 7.
+> **Running on the test board since 2026-11-29 (late evening):** release
+> [**`t6-u-boot-2026.07-r8125phy-env-pci-https.2`**](https://github.com/mveplus/rockchip-friendly-elec/releases/tag/t6-u-boot-2026.07-r8125phy-env-pci-https.2),
+> SPI image sha256 `8ba3dac5…`, built with `FRAGMENTS=https u-boot/build-on-t6.sh` at commit `f73f406`.
 
-GitHub release **`t6-u-boot-2026.07-r8125phy-env.1`**: the exact SPI image running on the test board, the eMMC/SD image from
-the same tree, both patches, the final `.config`, `fw_env.config`, `BUILDINFO.txt` (every input pinned by commit and sha256)
-and `SHA256SUMS` / `SHA512SUMS`, both GPG-signed (`*.asc`, key `41E0 584E 6600 9F77 7118 522B 2EFD E786 19DA 6B85`,
-public key at https://github.com/mveplus.gpg). [`u-boot/build-on-t6.sh`](../u-boot/build-on-t6.sh) rebuilds it from the pinned inputs.
+| Release | Contents | SPI image |
+|---|---|---|
+| [`t6-u-boot-2026.07-r8125phy-env-pci-https.2`](https://github.com/mveplus/rockchip-friendly-elec/releases/tag/t6-u-boot-2026.07-r8125phy-env-pci-https.2) (latest) | patches 0001–0005, `PCI_INIT_R`, HTTPS for `wget` with AES-GCM on the ARMv8 Crypto Extensions (8.3 MiB/s) | `8ba3dac5…`, in SPI |
+| [`t6-u-boot-2026.07-r8125phy-env-pci-https`](https://github.com/mveplus/rockchip-friendly-elec/releases/tag/t6-u-boot-2026.07-r8125phy-env-pci-https) | the same without 0005 (HTTPS 1.9 MiB/s) | `0cebd960…` |
+| [`t6-u-boot-2026.07-r8125phy-env.1`](https://github.com/mveplus/rockchip-friendly-elec/releases/tag/t6-u-boot-2026.07-r8125phy-env.1) | patches 0001 and 0002 only | `fb270289…` |
+
+Each release has the exact SPI image that ran on the test board, the eMMC/SD image from the same tree (not flashed in
+testing), the patches and config fragments, the final `.config`, `fw_env.config`, `BUILDINFO.txt` (every input pinned by
+commit and sha256) and `SHA256SUMS` / `SHA512SUMS`, both GPG-signed (`*.asc`, key `41E0 584E 6600 9F77 7118 522B 2EFD E786 19DA 6B85`,
+public key at https://github.com/mveplus.gpg). [`u-boot/build-on-t6.sh`](../u-boot/build-on-t6.sh) rebuilds them from the pinned inputs.
+Unreleased intermediate builds of 2026-11-29: `…-r8125phy-env-https` (`d67f0d58…`) and `…-pci-https` without 0004 (`94065640…`).
+SPI backups from before each flash are in `~/build/out/spi-backup-20261129-*.bin` on the T6.
 The build embeds a timestamp, so rebuilt hashes differ.
 
 
