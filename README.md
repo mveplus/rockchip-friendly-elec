@@ -134,7 +134,6 @@ Related repos: the MQTT broker, Caddy and split DNS live in `lambev-pro-tls` (`d
 - **Report upstream:** iPXE's EFI idle (`wfi`) hangs under U-Boot; U-Boot registers only the EFI network device present at
   EFI init (we use `PCI_INIT_R`); patches 0003 (bootstd crash) and 0004 (ESP on NVMe), both present in upstream `master`; 0001
   to U-Boot; all four to Armbian.
-- **Fill the release** `t6-u-boot-2026.07-r8125phy-env-pci-https` (created empty) with the signed files of the current build.
 - **Boot methods:** all built-in methods are now tested (`efi_mgr` with a real entry, `efi`, `script`, `extlinux`, `pxe`).
   The two follow-ups are done: patch 0004 (NVMe scanned before UEFI starts) and `tftpserverip` saved, so U-Boot's own PXE
   fallback works ([details](docs/boot-process.md#boot-methods-compiled-in)).
