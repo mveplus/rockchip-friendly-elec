@@ -187,3 +187,28 @@ Configuring (net0 2a:f2:18:b1:29:d2)...... ok
 tftp://10.37.22.2/boot.ipxe... ok
 EFI stub: Booting Linux Kernel...
 # /proc/cmdline: ... netboot=efi-ipxe
+
+## 16. efi_mgr with a real UEFI boot entry (bootcmd="nvme scan; bootflow scan -lb")
+=> nvme scan; efidebug boot add -b 2 GRUB nvme 0:1 /EFI/BOOT/BOOTAA64.EFI; efidebug boot order 2 0 1
+** Booting bootflow '<NULL>' with efi_mgr
+Booting: Label: GRUB Device path: /HD(1,GPT,453a8a32-8273-4ae5-8c02-f6e22928bb25,0x8000,0x100000)/\EFI\BOOT\BOOTAA64.EFI
+GNU GRUB  version 2.12-9+deb13u4
+# Linux: BootCurrent 0002, BootOrder 0002 0000 0001 (two unattended reboots)
+# Without "nvme scan" first: "Cannot persist EFI variables without system partition", Boot0002 ignored and later deleted
+
+## 17. extlinux (bootmeths=extlinux, /boot/extlinux/extlinux.conf on NVMe p2)
+  0  extlinux     ready   nvme         2  nvme#0.blk#1.bootdev.part /boot/extlinux/extlinux.conf
+** Booting bootflow 'nvme#0.blk#1.bootdev.part_2' with extlinux
+NanoPC-T6 extlinux test
+Retrieving file: /boot/Image
+Retrieving file: /boot/initrd.img-6.1.172-vendor-rk35xx
+Retrieving file: /boot/dtb/rockchip/rk3588-nanopc-t6.dtb
+# /proc/cmdline: ... t6boot=extlinux
+
+## 18. U-Boot's own pxe method: router as TFTP server, then tftpserverip=10.37.22.2
+TFTP from server 10.37.22.1; our IP address is 10.37.23.14       # as configured: times out
+=> setenv tftpserverip 10.37.22.2; setenv bootmeths pxe; bootflow scan -lb
+TFTP from server 10.37.22.2; our IP address is 10.37.23.14
+TFTP error: 256 (file /srv/tftp/pxelinux.cfg/01-2a-f2-18-b1-29-d2 not found for 10.37.23.14)
+...                                                                # pxelinux search ends at "default"
+# /proc/cmdline: ... netboot=pxe-uboot

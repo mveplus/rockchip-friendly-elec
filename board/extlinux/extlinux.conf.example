@@ -1,0 +1,13 @@
+# Example for U-Boot's extlinux boot method on the NanoPC-T6 (tested 2026-11-29, docs/boot-process.md).
+# Put it at /boot/extlinux/extlinux.conf on the NVMe root (p2). Paths are relative to the root of that
+# partition. Note: on each partition, extlinux is tried BEFORE script, so this file takes over the
+# boot.scr fallback while it exists. Test with: sudo fw_setenv bootmeths extlinux (then unset again).
+default armbian
+timeout 1
+menu title NanoPC-T6 extlinux test
+
+label armbian
+    kernel /boot/Image
+    initrd /boot/initrd.img-6.1.172-vendor-rk35xx
+    fdt /boot/dtb/rockchip/rk3588-nanopc-t6.dtb
+    append root=UUID=ac9633df-4f5f-47b5-8e4e-f9dc968113f1 rootwait rootfstype=ext4 console=ttyS2,1500000 console=tty1 consoleblank=0 cma=256M t6boot=extlinux

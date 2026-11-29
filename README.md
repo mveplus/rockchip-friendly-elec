@@ -17,9 +17,9 @@ scripts reproduce it.
 | | Current state |
 |---|---|
 | **Firmware** | Our U-Boot v2026.07 in SPI NOR: Armbian's build + patches [0001](u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch) (RTL8125 PHY power-up), [0002](u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch) (saved environment), [0003](u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (custom boot-method order crash) + `PCI_INIT_R` (NICs visible to UEFI) + HTTPS for `wget`. Version `…-r8125phy-env-pci-https` |
-| **Settings** | Saved in SPI: `boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=bootflow scan -lb` (the default again); edit from Linux with `fw_setenv` |
+| **Settings** | Saved in SPI: `boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=nvme scan; bootflow scan -lb` (so UEFI boot entries load and persist); edit from Linux with `fw_setenv` |
 | **NVMe** | `p1` 512 MiB EFI system partition (GRUB), `p2` ext4 root: the main Armbian (Debian 13, vendor kernel 6.1) |
-| **Default boot** | U-Boot UEFI → GRUB (removable path `EFI/BOOT/BOOTAA64.EFI`) → kernel EFI stub. `boot.scr` is the fallback |
+| **Default boot** | U-Boot UEFI boot manager → entry `Boot0002 GRUB` (ESP `EFI/BOOT/BOOTAA64.EFI`) → kernel EFI stub. Fallbacks: the removable path, then `boot.scr` |
 | **Fallbacks** | NVMe → eMMC system → SD → PXE (`boot_targets`); the eMMC also keeps the original Armbian U-Boot |
 | **Network boot** | `pxe`, `efi` (iPXE), `http` (22 MiB/s), `https` (verified, 1.9 MiB/s); armed per boot with `/boot/netboot.env` |
 | **Remote lab** | Serial console logged on a Raspberry Pi 5; JetKVM for screen, keyboard and DC power; power scriptable over MQTT/TLS |
@@ -94,6 +94,8 @@ Each was traced to its cause on the board (serial console, register reads, debug
 | Kernel panic `Attempted to kill init! exitcode=0x00000200` | a `boot=` marker on the kernel command line makes initramfs-tools run a missing script | marker renamed `t6boot=` | [boot-process.md](docs/boot-process.md#6a-default-uefi--grub-since-2026-11-29) |
 | U-Boot HTTPS: `Certificate verification failed` | Let's Encrypt's ECDSA chain is signed with SHA-384, which U-Boot's mbedTLS lacked | `CONFIG_SHA384` in the `https` fragment | [boot-process.md](docs/boot-process.md#7-network-boot-paths) |
 | U-Boot resets in a loop: `"Synchronous Abort" handler … far 0x30` after `No more bootdevs` | with a custom order that puts a global method first (`bootmeths="efi_mgr script"`), U-Boot runs `script` as a global method with no device (NULL pointer); also in upstream `master` | patch **0003**: global methods go last, as in the default order | [u-boot.md](docs/u-boot.md#patch-0003-custom-boot-method-order-crash) |
+| UEFI boot entry ignored, then deleted | `efi_mgr` starts UEFI before the NVMe is scanned, sees no saved variables, and later writes the in-memory set back to the ESP | `bootcmd=nvme scan; bootflow scan -lb` | [boot-process.md](docs/boot-process.md#boot-methods-compiled-in) |
+| U-Boot's own PXE fallback asks the router for files | lwIP DHCP sets `serverip` to the DHCP server; `tftpserverip` only from a different next-server | `tftpserverip=10.37.22.2` (tested, not saved yet) | [boot-process.md](docs/boot-process.md#boot-methods-compiled-in) |
 | Serial log silently empty during a power test | the sLogic adapter's receive side stalls | software USB re-plug on the Pi | [lab-setup.md](docs/lab-setup.md) |
 
 ## Documentation
@@ -132,7 +134,9 @@ Related repos: the MQTT broker, Caddy and split DNS live in `lambev-pro-tls` (`d
 - **Report upstream:** iPXE's EFI idle (`wfi`) hangs under U-Boot; U-Boot registers only the EFI network device present at
   EFI init (we use `PCI_INIT_R`); patch 0003 (bootstd crash, present in upstream `master`); 0001 to U-Boot; all three to Armbian.
 - **Publish the HTTPS U-Boot** as a GPG-signed release (the current release is `…-r8125phy-env.1`, without HTTPS).
-- **Untested boot methods:** `efi_mgr` with a real UEFI boot entry, `extlinux`, U-Boot's own `pxe` method.
+- **Boot methods:** all built-in methods are now tested (`efi_mgr` with a real entry, `efi`, `script`, `extlinux`, `pxe`).
+  Two follow-ups: scan the NVMe before UEFI starts in firmware (today `nvme scan` in `bootcmd`), and decide whether to save
+  `tftpserverip=10.37.22.2` so U-Boot's own `pxe` fallback works ([details](docs/boot-process.md#boot-methods-compiled-in)).
 - **HTTPS speed:** U-Boot's mbedTLS uses software AES (1.9 MiB/s); the ARMv8 crypto instructions would help.
 - Version strings of new builds end in `-dirty` rather than `+` (cosmetic: the Armbian patches modify tracked files).
 
@@ -153,6 +157,7 @@ board/migrate-to-nvme.sh       board: clone system to NVMe (original one-partiti
 board/nvme-boot-hook.cmd       U-Boot script hook in boot.cmd: netboot tests (pxe/efi/http/https), eMMC→NVMe handover
 board/apply-boot-hook.sh       board: re-apply the hook to boot.cmd on NVMe (p2) and eMMC
 board/grub/                    GRUB on the ESP: kernel args + vendor-DTB snippet
+board/extlinux/                example extlinux.conf (tested with bootmeths=extlinux)
 board/fw_env.config            fw_printenv/fw_setenv config (SPI env @ 0xC00000)
 board/sshd_config.d/           sshd key-only drop-in
 u-boot/build-on-t6.sh          native, pinned U-Boot build (Armbian inputs + our patches, FRAGMENTS=...)
