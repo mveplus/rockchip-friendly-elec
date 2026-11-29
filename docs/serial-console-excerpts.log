@@ -91,3 +91,47 @@ Retrieving file: pxelinux.cfg/default-arm-rk3588-nanopi6-series-rk3588s
 Booting /arm64\snp.efi
 ## Application failed, r = 2
 netboot: failed, continuing with local boot
+
+## 6. EFI path, 2026-11-29: iPXE freezes in its first idle loop (wfi under U-Boot)
+## snp.efi with embedded script "echo T0; sleep 1; echo T1" and a trace patch (T6ct = currticks, T6poll = SNP poll)
+Booting /arm64\snp-trace.efi
+EFI timer started at 32 ticks per second
+T6ct0 drop
+T6ct0 dropped j=0                 # tick counter never moves
+T6ct0 undropped
+SNP <NETDEV>/MAC(2af218b129d2,1) registered as net0
+T0-script-start
+T6ct4 drop
+T6ct4 dropped j=0
+T6ct4 undropped
+T6poll0 tx
+T6poll0 rx
+T6poll0 done                      # then nothing: cpu_nap() -> wfi, never woken (Ctrl-C ignored)
+
+## 7. Same with NAP_NULL (netboot/ipxe/config/local/nap.h)
+T0-script-start
+T1-timer-ok
+Configuring (net0 2a:f2:18:b1:29:d2).... ok
+DHCP-OK
+
+## 8. "r = 2" explained: U-Boot EFI initialised before pci enum -> no network handle
+=> efidebug dh            # before pci enum: 0 x "Simple Network"
+=> pci enum; dhcp; tftpboot ...; bootefi ${kernel_addr_r} ${fdt_addr_r}
+EFI could not get loaded image's device path: Error 0x7f2f2082 (https://ipxe.org/7f2f2082)
+## Application failed, r = 2
+
+## 9. Unattended EFI netboot after both fixes (bootcmd="pci enum; bootflow scan -lb", NAP_NULL snp.efi)
+netboot: mode=efi server=10.37.22.2
+DHCP client bound to address 10.37.23.14 (647 ms)
+Booting /arm64\snp.efi
+Configuring (net0 2a:f2:18:b1:29:d2)...... ok
+tftp://10.37.22.2/boot.ipxe... ok
+NanoPC-T6 iPXE EFI netboot test
+tftp://10.37.22.2/armbian/Image... ok
+tftp://10.37.22.2/armbian/initrd.img... ok
+EFI stub: Booting Linux Kernel...
+EFI stub: Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID device path
+EFI stub: Using DTB from configuration table
+EFI stub: Exiting boot services...
+nanopct6 login:
+# /proc/cmdline: ... netboot=efi-ipxe

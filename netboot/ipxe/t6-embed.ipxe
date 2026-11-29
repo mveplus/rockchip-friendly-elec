@@ -1,0 +1,9 @@
+#!ipxe
+# T6 netboot (rockchip-friendly-elec): get an address, then chain boot.ipxe
+# from the proxyDHCP server (the main DHCP next-server is the router).
+dhcp || goto fail
+isset ${proxydhcp/next-server} && set next-server ${proxydhcp/next-server} ||
+chain tftp://${next-server}/${filename} || goto fail
+:fail
+echo iPXE: netboot failed, returning to U-Boot
+exit 1

@@ -362,12 +362,64 @@ Unknown kernel command line parameters "netboot=pxe-uboot" ...
 
 - The boot ROM now loads U-Boot from **SPI**. The eMMC copy is still there as fallback (erase SPI to return to it).
 - **PXE boot works with no script workaround.** The hook's manual PHY write is now opt-in (`netboot_phy_regs`, for unpatched U-Boot).
-- **EFI path:** U-Boot downloads and starts EFI applications fine (the full `ipxe.efi` banner shows). iPXE's SNP builds
-  (`snponly.efi` from boot.ipxe.org, and `snp.efi` built from iPXE `21f9cda`) both exit immediately with
-  `## Application failed, r = 2` (`EFI_INVALID_PARAMETER`) before printing anything. The full `ipxe.efi` starts but hangs in its own
-  Realtek driver. So the remaining work is iPXE ↔ U-Boot EFI interop, not the NIC.
+- **EFI path: works since 2026-11-29**, see [EFI netboot with iPXE](#efi-netboot-with-ipxe-fixed-2026-11-29) below.
 - Recovery if a future SPI U-Boot fails: Maskrom (hold MASK, power on), `upgrade_tool DB rk3588_loader_v1.24.114.bin`,
   then erase the SPI. The board falls back to the eMMC U-Boot.
+
+### EFI netboot with iPXE (fixed 2026-11-29)
+
+`netboot=efi` now boots unattended: the hook starts iPXE's `snp.efi`, which uses U-Boot's EFI network interface, runs a real
+PXE DHCP (answered by the proxyDHCP), chains `boot.ipxe` and starts Linux through its EFI stub (`netboot=efi-ipxe` on the
+kernel command line, `/sys/firmware/efi` present). Debugged over serial with iPXE debug builds (`DEBUG=efi_init,snpnet,...`)
+and a throwaway trace patch. There were two separate bugs:
+
+1. **The hang after the banner was iPXE's idle instruction.** On EFI, iPXE idles with `cpu_halt()`, which is `wfi` on ARM.
+   That's fine on EDK2, where the timer interrupt wakes the CPU, but U-Boot runs EFI applications with interrupts disabled, so
+   `wfi` never returns. Proof: an embedded `echo T0; sleep 1; echo T1` printed T0 only, Ctrl-C was ignored, and a trace
+   showed the first network poll complete and then nothing. iPXE's tick count also stayed at 0 throughout.
+   **Fix:** build with `NAP_NULL` ([`netboot/ipxe/config/local/nap.h`](netboot/ipxe/config/local/nap.h)). The timer and
+   DHCP then work at once. This also explains the "full `ipxe.efi` hangs in its Realtek driver" note above: same idle loop.
+2. **`## Application failed, r = 2` was U-Boot starting EFI before PCIe existed.** `bootcmd` is `bootflow scan`, and its
+   EFI boot-manager method initialises U-Boot's EFI subsystem *before* the hook's `pci enum`. `efi_net_register(eth_get_dev())`
+   runs only at that point, so with no NIC yet there is no EFI network handle, U-Boot can't resolve the image's device path,
+   and iPXE's `efi_init` fails with `could not get loaded image's device path` (`EFI_INVALID_PARAMETER` = 2). Reproduced at the
+   prompt with `efidebug dh` before `pci enum` (0 network handles, same `r = 2`).
+   **Fix:** saved env `bootcmd=pci enum; bootflow scan -lb` (see section 12). Local boots are unaffected.
+
+Smaller fixes: the main DHCP's `next-server` is the router, so [`boot.ipxe`](netboot/tftp/boot.ipxe) and the embedded script
+prefer `${proxydhcp/next-server}`. The U-Boot SNP rejects `StationAddress`/`ReceiveFilters` (`Unsupported`), which iPXE tolerates.
+Under EFI the NIC is named `end0` rather than `lan1`, and gets the same address.
+
+Build: [`netboot/ipxe/build-on-t6.sh`](netboot/ipxe/build-on-t6.sh) (iPXE `21f9cda`, `CONFIG=t6`, embedded
+[`t6-embed.ipxe`](netboot/ipxe/t6-embed.ipxe), ~7 min clean on the T6; it refuses an output that still contains `wfi`).
+Copy `~/build/out/snp-t6.efi` to the netboot server as `tftp/arm64/snp.efi`.
+
+### Running a netboot test
+
+Everything runs on **rpi5-ai** (10.37.22.2): the `netboot-pxe` container (proxyDHCP + TFTP), the serial logger and the MQTT
+power control. Steps:
+
+```bash
+# 1. Server: start the container. It has restart: "no", so it is down after a Pi reboot.
+ssh mtl@rpi5-ai.lan 'cd ~/stacks/netboot && docker compose up -d && docker logs --tail 5 netboot-pxe'
+#    Refresh the kernel/initrd/DTB served over TFTP after a kernel update on the T6:
+netboot/fetch-artifacts.sh            # copies Image/initrd/DTB from the T6 straight to the Pi's tftp/armbian
+
+# 2. Arm the T6 (file on the NVMe /boot; any failure falls back to the local boot)
+ssh t6 'printf "netboot=efi\nnetboot_server=10.37.22.2\n" | sudo tee /boot/netboot.env'   # or netboot=pxe
+
+# 3. Reboot and watch
+ssh mtl@rpi5-ai.lan 'tail -f ~/t6-console/t6-console.log' &
+ssh t6 sudo systemctl reboot          # or tools/jetkvm.sh cycle 5 for a cold start
+
+# 4. Check, then disarm (otherwise every boot is a netboot)
+ssh t6 'grep -o "netboot=[a-z-]*" /proc/cmdline'   # efi-ipxe or pxe-uboot
+ssh t6 'sudo rm /boot/netboot.env'
+```
+
+In this test the kernel and initrd come from the Pi, but the root filesystem is still the NVMe (`root=UUID=…` in `boot.ipxe` and
+`pxelinux.cfg/default`). For a fully diskless boot, point `root=` at NFS or iSCSI. The proxyDHCP answers only ARM64 UEFI
+clients (`client-arch 11`). Other machines on the LAN are ignored unless `dnsmasq.conf` gets matching `pxe-service` lines.
 
 ## 11. Boot chain inventory (verified 2026-11-28)
 
@@ -417,6 +469,9 @@ Verified on the board:
 Loading Environment from SPIFlash... SF: Detected w25q128fw with page size 256 Bytes, erase size 4 KiB, total 16 MiB
 Scanning bootdev 'nvme#0.blk#1.bootdev':          # boot_targets=nvme mmc0 mmc1 pxe
 ```
+
+`bootcmd` is also saved in the env, as `pci enum; bootflow scan -lb` (2026-11-29; the previous value is in `~/bootcmd.before-20261129`
+on the T6). Enumerating PCIe before the boot scan gives U-Boot's EFI subsystem a network handle; without it, EFI netboot fails with `r = 2`.
 
 With `boot_targets="mmc0 nvme mmc1 pxe"` U-Boot scans the eMMC first, runs its `boot.scr`, and the hook hands over to the NVMe, as expected.
 Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the env to return to the built-in defaults:
@@ -468,8 +523,8 @@ pi-fleet's age-encrypted secrets are documented in the lambev-pro-tls repo, `doc
 - **Wi-Fi not detected.** `lspci`-equivalent shows only the NVMe and two RTL8125. The card's Bluetooth
   (Intel, over USB) works, so the mini-PCIe slot on the 2301 board is probably not enabled in the
   device tree used by this image.
-- **EFI netboot with iPXE:** debug why iPXE's SNP builds return `EFI_INVALID_PARAMETER` under U-Boot's EFI (iPXE debug build).
-  Alternative: boot the kernel's EFI stub directly via `bootefi` (no iPXE).
+- **Report upstream:** iPXE's EFI `cpu_nap` uses `wfi`, which hangs under U-Boot (interrupts off). U-Boot registers only the
+  EFI network device that exists at EFI init, so a NIC probed later gets no handle.
 - **Upstream the patches** to U-Boot (rtl8169) and Armbian (both). For 0002, check the other nanopi6-series boards,
   which now also try SPI env first.
 
@@ -493,6 +548,7 @@ docs/serial-console-excerpts.log  key serial console captures
 docs/boot-flow.md            boot chain flowcharts, before/after patches 0001 + 0002
 board/sshd_config.d/         sshd key-only drop-in
 netboot/                     proxyDHCP + TFTP container for PXE / EFI netboot tests
+netboot/ipxe/                iPXE snp.efi build for U-Boot EFI (NAP_NULL, embedded chain script)
 u-boot/                      RTL8125 PHY patch + native T6 build script (SPI U-Boot)
 ```
 
