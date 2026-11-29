@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: NanoPC-T6 bring-up <noreply@localhost>
+Date: Sun, 29 Nov 2026 22:30:00 +0000
+Subject: [PATCH] mbedtls: use the ARMv8 Crypto Extensions for AES-GCM
+
+With WGET_HTTPS, TLS records are decrypted with mbedTLS's table-based
+AES and 4-bit-table GHASH. On a Cortex-A55 in U-Boot that limits an
+HTTPS download to about 1.9 MiB/s, against 22 MiB/s for plain HTTP on
+the same link.
+
+mbedTLS 3.6 already has an AESCE implementation (AESE/AESD for AES,
+PMULL for GHASH). Enable it when CONFIG_ARMV8_CRYPTO is set:
+
+- mbedTLS detects the extensions only on Linux (getauxval), so define
+  MBEDTLS_AES_USE_HARDWARE_ONLY: ARMV8_CRYPTO already means "this CPU
+  has the Crypto Extensions", and the table-based AES is left out.
+- aesce.c uses NEON intrinsics, and aes.c/gcm.c only take the AESCE
+  path when NEON is available, so build these three objects without
+  -mgeneral-regs-only. U-Boot enables FP/SIMD in start.S.
+
+Tested on FriendlyElec NanoPC-T6 (RK3588), RTL8125, Caddy server with
+a Let's Encrypt ECDSA certificate (TLS 1.2, AES-GCM): a 47 MB download
+takes 5.4 s (8.4 MiB/s) instead of 23.9 s (1.9 MiB/s), and the data
+matches the same file fetched over plain HTTP.
+---
+ lib/mbedtls/Makefile             | 10 ++++++++++
+ lib/mbedtls/mbedtls_def_config.h |  9 +++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/lib/mbedtls/Makefile b/lib/mbedtls/Makefile
+index c5b445bd..9040f01c 100644
+--- a/lib/mbedtls/Makefile
++++ b/lib/mbedtls/Makefile
+@@ -87,3 +87,13 @@ mbedtls_lib_tls-y := \
+ 	$(MBEDTLS_LIB_DIR)/ecp_curves.o \
+ 	$(MBEDTLS_LIB_DIR)/ecp_curves_new.o \
+ 	$(MBEDTLS_LIB_DIR)/gcm.o \
++
++# ARMv8 Crypto Extensions for AES-GCM in TLS. The AESCE code uses NEON
++# intrinsics, which -mgeneral-regs-only forbids, and aes.c/gcm.c only call it
++# when NEON is available. U-Boot enables FP/SIMD at boot (start.S).
++mbedtls_lib_tls-$(CONFIG_ARMV8_CRYPTO) += $(MBEDTLS_LIB_DIR)/aesce.o
++ifdef CONFIG_ARMV8_CRYPTO
++CFLAGS_REMOVE_$(MBEDTLS_LIB_DIR)/aes.o += -mgeneral-regs-only
++CFLAGS_REMOVE_$(MBEDTLS_LIB_DIR)/aesce.o += -mgeneral-regs-only
++CFLAGS_REMOVE_$(MBEDTLS_LIB_DIR)/gcm.o += -mgeneral-regs-only
++endif
+diff --git a/lib/mbedtls/mbedtls_def_config.h b/lib/mbedtls/mbedtls_def_config.h
+index dda3f4dd..9e52fa05 100644
+--- a/lib/mbedtls/mbedtls_def_config.h
++++ b/lib/mbedtls/mbedtls_def_config.h
+@@ -103,6 +103,15 @@
+ #define MBEDTLS_MD_C
+ #define MBEDTLS_CTR_DRBG_C
+ #define MBEDTLS_AES_C
++#if defined(CONFIG_ARMV8_CRYPTO)
++/*
++ * AES and GCM (GHASH) with the ARMv8 Crypto Extensions (AESE/AESD, PMULL).
++ * mbedTLS can only probe for them on Linux (getauxval), so ARMV8_CRYPTO
++ * stands for "this CPU has them" and the table-based AES is left out.
++ */
++#define MBEDTLS_AESCE_C
++#define MBEDTLS_AES_USE_HARDWARE_ONLY
++#endif
+ #define MBEDTLS_ENTROPY_C
+ #define MBEDTLS_NO_PLATFORM_ENTROPY
+ #define MBEDTLS_SSL_PROTO_TLS1_2
+-- 
+2.47.0

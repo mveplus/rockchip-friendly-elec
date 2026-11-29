@@ -16,12 +16,12 @@ scripts reproduce it.
 
 | | Current state |
 |---|---|
-| **Firmware** | Our U-Boot v2026.07 in SPI NOR: Armbian's build + patches [0001](u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch) (RTL8125 PHY power-up), [0002](u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch) (saved environment), [0003](u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (custom boot-method order crash), [0004](u-boot/patches/0004-efi_loader-scan-NVMe-before-registering-disks.patch) (UEFI finds the ESP on NVMe) + `PCI_INIT_R` (NICs visible to UEFI) + HTTPS for `wget`. Version `…-r8125phy-env-pci-https` |
+| **Firmware** | Our U-Boot v2026.07 in SPI NOR: Armbian's build + patches [0001](u-boot/patches/0001-net-rtl8169-power-up-RTL8125-PHY-on-start.patch) (RTL8125 PHY power-up), [0002](u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch) (saved environment), [0003](u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (custom boot-method order crash), [0004](u-boot/patches/0004-efi_loader-scan-NVMe-before-registering-disks.patch) (UEFI finds the ESP on NVMe), [0005](u-boot/patches/0005-mbedtls-use-ARMv8-Crypto-Extensions-for-AES-GCM.patch) (HTTPS with the ARMv8 crypto instructions) + `PCI_INIT_R` (NICs visible to UEFI) + HTTPS for `wget`. Version `…-r8125phy-env-pci-https` |
 | **Settings** | Saved in SPI: `boot_targets=nvme mmc0 mmc1 pxe`, `bootcmd=bootflow scan -lb` (U-Boot's default), `tftpserverip=10.37.22.2` (U-Boot's own PXE fallback); edit from Linux with `fw_setenv` |
 | **NVMe** | `p1` 512 MiB EFI system partition (GRUB), `p2` ext4 root: the main Armbian (Debian 13, vendor kernel 6.1) |
 | **Default boot** | U-Boot UEFI boot manager → entry `Boot0002 GRUB` (ESP `EFI/BOOT/BOOTAA64.EFI`) → kernel EFI stub. Fallbacks: the removable path, then `boot.scr` |
 | **Fallbacks** | NVMe → eMMC system → SD → PXE (`boot_targets`); the eMMC also keeps the original Armbian U-Boot |
-| **Network boot** | `pxe`, `efi` (iPXE), `http` (22 MiB/s), `https` (verified, 1.9 MiB/s); armed per boot with `/boot/netboot.env` |
+| **Network boot** | `pxe`, `efi` (iPXE), `http` (22 MiB/s), `https` (verified, 8.3 MiB/s); armed per boot with `/boot/netboot.env` |
 | **Remote lab** | Serial console logged on a Raspberry Pi 5; JetKVM for screen, keyboard and DC power; power scriptable over MQTT/TLS |
 
 ## How it fits together
@@ -96,6 +96,8 @@ Each was traced to its cause on the board (serial console, register reads, debug
 | U-Boot resets in a loop: `"Synchronous Abort" handler … far 0x30` after `No more bootdevs` | with a custom order that puts a global method first (`bootmeths="efi_mgr script"`), U-Boot runs `script` as a global method with no device (NULL pointer); also in upstream `master` | patch **0003**: global methods go last, as in the default order | [u-boot.md](docs/u-boot.md#patch-0003-custom-boot-method-order-crash) |
 | UEFI boot entry ignored, then deleted | `efi_mgr` starts UEFI before the NVMe is scanned, sees no saved variables, and later writes the in-memory set back to the ESP | patch **0004**: `efi_disks_register()` scans the NVMe first (first worked around with `nvme scan` in `bootcmd`) | [u-boot.md](docs/u-boot.md#patch-0004-uefi-finds-the-esp-on-nvme) |
 | U-Boot's own PXE fallback asks the router for files | lwIP DHCP sets `serverip` to the DHCP server; `tftpserverip` only from a different next-server | `tftpserverip=10.37.22.2`, saved in the env | [boot-process.md](docs/boot-process.md#boot-methods-compiled-in) |
+| U-Boot HTTPS at 1.9 MiB/s | mbedTLS decrypts with table-based AES and GHASH; network buffers were ruled out by test | patch **0005**: AES-GCM with the ARMv8 Crypto Extensions, 8.3 MiB/s | [u-boot.md](docs/u-boot.md#patch-0005-https-with-the-armv8-crypto-instructions) |
+| SPI boot hangs at `Checking hash(es) for Image atf-1 ... sha256` (first 0005 build) | `ARMV8_CRYPTO` also enables the CE SHA-256 code, which the SPL then uses and hangs in | CE SHA-1/SHA-256 kept off; the build refuses an SPL with CE code; recovered over Maskrom from the Pi | [u-boot.md](docs/u-boot.md#the-spl-hang-and-the-recovery) |
 | Serial log silently empty during a power test | the sLogic adapter's receive side stalls | software USB re-plug on the Pi | [lab-setup.md](docs/lab-setup.md) |
 
 ## Documentation
@@ -148,7 +150,11 @@ card (AX210 or the RTL8822CE FriendlyElec lists) in the M.2 E-key slot, or a USB
 - **Boot methods:** all built-in methods are now tested (`efi_mgr` with a real entry, `efi`, `script`, `extlinux`, `pxe`).
   The two follow-ups are done: patch 0004 (NVMe scanned before UEFI starts) and `tftpserverip` saved, so U-Boot's own PXE
   fallback works ([details](docs/boot-process.md#boot-methods-compiled-in)).
-- **HTTPS speed:** U-Boot's mbedTLS uses software AES (1.9 MiB/s); the ARMv8 crypto instructions would help.
+- **Ethernet at 100 Mbit after a cold power-on:** U-Boot's RTL8125 link only reaches 100 Mbit after DC power-on
+  (HTTP 11.3, TFTP 4 MiB/s); after a reboot from Linux it is gigabit (22.3 / 9.4 MiB/s). Linux itself gets gigabit. HTTPS (8.3) is
+  limited by the CPU either way. Not investigated yet ([details](docs/boot-process.md#7-network-boot-paths)).
+- **Remote recovery still needs a hand on MASK:** the T6's USB-C is now cabled to rpi5-ai, so a bad SPI image can be rewritten
+  from the Pi, but entering Maskrom means holding the button at power-on. Wiring MASK to a Pi GPIO would make it fully remote.
 - Version strings of new builds end in `-dirty` rather than `+` (cosmetic: the Armbian patches modify tracked files).
 
 ## Gotchas hit along the way
@@ -172,7 +178,7 @@ board/extlinux/                example extlinux.conf (tested with bootmeths=extl
 board/fw_env.config            fw_printenv/fw_setenv config (SPI env @ 0xC00000)
 board/sshd_config.d/           sshd key-only drop-in
 u-boot/build-on-t6.sh          native, pinned U-Boot build (Armbian inputs + our patches, FRAGMENTS=...)
-u-boot/patches/                0001 RTL8125 PHY power-up, 0002 saved environment, 0003 bootmeth order crash, 0004 ESP on NVMe
+u-boot/patches/                0001 RTL8125 PHY power-up, 0002 saved environment, 0003 bootmeth order crash, 0004 ESP on NVMe, 0005 HTTPS AES-GCM on ARMv8 CE
 u-boot/config/                 build fragments: t6 (always: PCI_INIT_R), https (optional) + ISRG Root X1 (DER)
 netboot/                       rpi5-ai stack: proxyDHCP + TFTP, busybox HTTP :8081, TFTP tree
 netboot/ipxe/                  iPXE snp.efi build for U-Boot EFI (NAP_NULL, embedded chain script)

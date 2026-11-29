@@ -87,9 +87,9 @@ Change the order any time with `sudo fw_setenv boot_targets "..."`. Erase the en
 
 ## 4. Published binaries
 
-> **Running since 2026-11-29 (evening): `…-r8125phy-env-pci-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256
-> `0cebd960…`): the release below plus patches 0003 and 0004, `PCI_INIT_R` and HTTPS for `wget` (mbedTLS, built-in ISRG Root X1,
-> SHA-384). Earlier that day: `…-r8125phy-env-https` (`d67f0d58…`), then the same without 0004 (`94065640…`). Not published as a release yet, because releases
+> **Running since 2026-11-29 (late evening): `…-r8125phy-env-pci-https`** (`FRAGMENTS=https u-boot/build-on-t6.sh`, SPI image sha256
+> `8ba3dac5…`): the release below plus patches 0003, 0004 and 0005, `PCI_INIT_R` and HTTPS for `wget` (mbedTLS, built-in ISRG Root X1,
+> SHA-384, AES-GCM on the ARMv8 Crypto Extensions). Before it: the published `0cebd960…` (same without 0005). Earlier that day: `…-r8125phy-env-https` (`d67f0d58…`), then the same without 0004 (`94065640…`). Not published as a release yet, because releases
 > are GPG-signed by the maintainer. Previous SPI content: `~/build/out/spi-backup-20261129-before-https.bin` on the T6.
 > Details and tests: [docs/boot-process.md](boot-process.md), section 7.
 
@@ -109,13 +109,17 @@ The build embeds a timestamp, so rebuilt hashes differ.
 | Fragment | Adds | Notes |
 |---|---|---|
 | `t6` (always) | `PCI_INIT_R` | PCIe enumerated right after relocation, so the RTL8125s exist when UEFI starts; no version suffix of its own, the base version says `-pci` |
-| `https` | mbedTLS, `WGET_HTTPS`, built-in ISRG Root X1 (DER), `SHA384` | verification required by default; ~1.9 MiB/s; see [boot-process.md section 7](boot-process.md#7-network-boot-paths) |
+| `https` | mbedTLS, `WGET_HTTPS`, built-in ISRG Root X1 (DER), `SHA384`, `ARMV8_CRYPTO` (CE SHA-1/SHA-256 off) | verification required by default; 8.3 MiB/s with patch 0005; see [boot-process.md section 7](boot-process.md#7-network-boot-paths) |
 
 ### Testing a build before flashing
 
 Start the new U-Boot proper from the running one (`wget 0x00800000 …/u-boot.bin; go 0x00800000`); SPI stays untouched and
 a power cycle undoes it. Details: [boot-process.md](boot-process.md#testing-a-u-boot-build-before-flashing-it).
 Flashing: back up `/dev/mtd0` with `dd`, `flashcp -v u-boot-rockchip-spi.bin /dev/mtd0`, compare the read-back sha256.
+
+**The RAM test only covers U-Boot proper.** The SPL, which checks and loads ATF and U-Boot from SPI, only runs from a real
+cold boot. If a change can reach the SPL (any config option without an `SPL_` twin, anything under `common/spl`, hashing,
+DDR, clocks), flash only with someone at the board or with remote Maskrom available. Recovery: [boot-process.md section 8](boot-process.md#8-recovery-from-least-to-most-drastic).
 
 ### Patch 0003: custom boot-method order crash
 
@@ -163,3 +167,51 @@ Resetting CPU ...
 - **Tested:** from RAM with the built-in default `bootcmd` (the first command, `efidebug boot dump`, already lists the saved
   `Boot0002 GRUB`), then from SPI (sha256 `0cebd960…`) with `bootcmd=bootflow scan -lb`: two unattended reboots through
   `Boot0002`, `BootCurrent 0002`, no warning.
+
+### Patch 0005: HTTPS with the ARMv8 crypto instructions
+
+[`0005-mbedtls-use-ARMv8-Crypto-Extensions-for-AES-GCM.patch`](../u-boot/patches/0005-mbedtls-use-ARMv8-Crypto-Extensions-for-AES-GCM.patch),
+with `CONFIG_ARMV8_CRYPTO=y` in the `https` fragment.
+
+U-Boot HTTPS ran at 1.9 MiB/s against 22 MiB/s for plain HTTP. Measured, one suspect at a time (2026-11-29):
+
+| Test | Result |
+|---|---|
+| mbedTLS AES-128-GCM in Linux, on an A55 core, `-Os` | 31 MiB/s software, 135 MiB/s with AESCE |
+| Caddy on the Pi serving the file over HTTPS to itself | 300 MiB/s: the server isn't the limit |
+| U-Boot with a bigger lwIP pbuf pool (32 instead of 8; a 16 KiB TLS record needs ~12 segments buffered) | 1.9 MiB/s: no change, dropped |
+| U-Boot with AESCE | **8.4 MiB/s**, data identical to the plain-HTTP copy (`cmp.b`) |
+| AESCE + bigger pool | 8.4 MiB/s: the pool doesn't matter |
+
+- **What it changes:** mbedTLS 3.6 already has AESCE (AESE/AESD for AES, PMULL for GHASH). The patch defines
+  `MBEDTLS_AESCE_C` when `CONFIG_ARMV8_CRYPTO` is set, plus `MBEDTLS_AES_USE_HARDWARE_ONLY`, because mbedTLS can only probe the
+  CPU on Linux (`getauxval`; U-Boot is built with the native Linux compiler, so `__linux__` is defined and the probe would not
+  even compile). It builds `aes.o`, `aesce.o` and `gcm.o` without `-mgeneral-regs-only`; U-Boot enables FP/SIMD in `start.S`.
+  Kbuild wants the path in `CFLAGS_REMOVE_$(MBEDTLS_LIB_DIR)/aesce.o`: a bare `CFLAGS_REMOVE_aesce.o` is silently ignored.
+- **Result from SPI (`8ba3dac5…`):** HTTPS 8.3 MiB/s (47 MB in 5.4 s), HTTP 22.3, TFTP 9.4 (after a reboot from Linux; see the
+  cold-boot link note in [boot-process.md section 7](boot-process.md#7-network-boot-paths)). Default EFI/GRUB boot unchanged.
+- **What is left:** 8.3 vs 22 MiB/s is CPU time in the TLS client path (lwIP altcp_tls copies, mbedTLS record handling) on
+  the A55 that U-Boot runs on. Not chased further.
+
+#### The SPL hang and the recovery
+
+The first build with `ARMV8_CRYPTO` bricked SPI boot. `ARMV8_CRYPTO` also defaults `ARMV8_CE_SHA1`/`ARMV8_CE_SHA256` to `y`,
+and those replace `sha256_process()` for **every** phase, the SPL included (`sha256_armv8_ce_process` in `spl/u-boot-spl`).
+The SPL hung while checking the first FIT image:
+
+```
+U-Boot SPL 2026.07_armbian-…-r8125phy-env-pci-https-dirty (Nov 29 2026 - 22:15:01 +0000)
+Trying to boot from SPI
+## Checking hash(es) for config config-8 ... OK
+## Checking hash(es) for Image atf-1 ... sha256
+```
+
+The RAM test had passed, because it starts U-Boot proper and never runs the new SPL. A valid but hanging SPI loader means
+the ROM never tries the eMMC, so the board was recovered over Maskrom from rpi5-ai and rewritten with `0cebd960…`
+([boot-process.md section 8](boot-process.md#8-recovery-from-least-to-most-drastic)). Fixes:
+
+- the `https` fragment sets `# CONFIG_ARMV8_CE_SHA1 is not set` and `# CONFIG_ARMV8_CE_SHA256 is not set`;
+- `build-on-t6.sh` now also checks `is not set` lines of a fragment, and refuses to produce an image whose SPL contains
+  ARMv8 CE code.
+
+The fixed build's SPL checks every image hash (`sha256+ OK`) and boots from a cold power-on.

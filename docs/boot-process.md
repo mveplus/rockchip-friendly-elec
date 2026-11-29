@@ -208,10 +208,10 @@ Arm with `/boot/netboot.env` (needs the `script` path: `sudo fw_setenv bootmeths
 
 | `netboot=` | Path | Speed (47 MB kernel) | Linux sees |
 |---|---|---|---|
-| `pxe` | U-Boot `dhcp` → `pxe get`/`pxe boot` (`pxelinux.cfg/default`) → `booti` | ~6–9 MiB/s (TFTP) | `netboot=pxe-uboot` |
+| `pxe` | U-Boot `dhcp` → `pxe get`/`pxe boot` (`pxelinux.cfg/default`) → `booti` | 9.4 MiB/s (TFTP) | `netboot=pxe-uboot` |
 | `efi` | U-Boot TFTP `arm64/snp.efi` (iPXE, `NAP_NULL` build) → `bootefi` → iPXE DHCP → `boot.ipxe` → kernel EFI stub | TFTP | `netboot=efi-ipxe`, `/sys/firmware/efi` |
-| `http` | U-Boot `wget` from `netboot_url` (default `http://<netboot_server>:8081`) → `booti` | **22 MiB/s** (2.0 s) | `netboot=http-uboot` |
-| `https` | U-Boot `wget` with TLS, `netboot_url=https://netboot.lambev.pro` → `booti` | **1.9 MiB/s** (23 s) | `netboot=https-uboot` |
+| `http` | U-Boot `wget` from `netboot_url` (default `http://<netboot_server>:8081`) → `booti` | **22.3 MiB/s** (2.0 s) | `netboot=http-uboot` |
+| `https` | U-Boot `wget` with TLS, `netboot_url=https://netboot.lambev.pro` → `booti` | **8.3 MiB/s** (5.4 s; 1.9 MiB/s before patch 0005) | `netboot=https-uboot` |
 
 `netboot.env` for HTTPS:
 ```
@@ -241,8 +241,12 @@ through the hook (2026-11-29). Nothing about the server is verified, so use it o
   anchor (`wget cacert <addr> <size>`).
 - **No date checks:** U-Boot's mbedTLS has no `MBEDTLS_HAVE_TIME_DATE` (no trusted clock), so expired certificates
   are not rejected. The chain and the hostname are checked.
-- **Speed:** 1.9 MiB/s, against 22 MiB/s for plain HTTP. TLS runs in software (mbedTLS AES without the ARMv8 crypto
-  instructions). Kernel plus initrd take about 32 s.
+- **Speed:** 8.3 MiB/s with patch 0005 (AES-GCM on the ARMv8 Crypto Extensions), 1.9 MiB/s before. Plain HTTP does 22.3 MiB/s
+  and TFTP 9.4 MiB/s, so HTTPS is now about as fast as TFTP. Kernel plus initrd take about 8 s (32 s before). How it was
+  found: [u-boot.md, patch 0005](u-boot.md#patch-0005-https-with-the-armv8-crypto-instructions).
+- **Link speed after a cold power-on:** the numbers above are after a reboot from Linux. After DC power-on, U-Boot's RTL8125
+  link only reaches 100 Mbit (HTTP 11.3, TFTP 4 MiB/s; HTTPS unchanged at 8.3, it is CPU-bound). Linux gets gigabit on the same
+  cable. Not investigated yet.
 - At the prompt: `wget cacert none|optional|required` changes the mode; `wget cacert <addr> <size>` loads another DER CA.
 
 Tests with this build (2026-11-29):
@@ -285,5 +289,14 @@ and the model reads "NanoPi 6 series", because board detection happens in the SP
    (`touch ~/t6-console/t6-console.log.interrupt` on rpi5-ai, then `tools/jetkvm.sh cycle`), then
    `setenv boot_targets mmc0; bootflow scan -lb` boots the eMMC system once.
 4. **Bad env:** at the prompt, `env default -a`, or from Linux `sudo flash_erase /dev/mtd0 0xC00000 32`.
-5. **Bad SPI U-Boot:** erase SPI. The ROM falls back to the eMMC loader.
-6. **Nothing boots:** Maskrom over USB ([netboot.md](netboot.md#proper-fix-patched-u-boot-in-spi-nor-done)).
+5. **Bad SPI U-Boot that still reaches Linux:** reflash the previous image (`~/build/out/spi-backup-*.bin`) with `flashcp`,
+   or erase the SPI: the ROM then falls back to the eMMC loader.
+6. **SPI U-Boot that hangs (nothing boots):** the ROM only moves to the eMMC when the SPI holds *no valid* loader. A loader
+   that is valid but hangs (the SPL hang of 2026-11-29) stops every boot, so a known-good U-Boot on the eMMC doesn't help.
+   Maskrom over USB is the way back. The T6's USB-C is cabled to rpi5-ai; tested procedure, everything in `~/t6-recovery/` on the Pi:
+   1. Hold **MASK**, power-cycle (`tools/jetkvm.sh cycle`), release after ~3 s. `lsusb` on the Pi shows `2207:350b`.
+   2. Use upstream [rkdeveloptool](https://github.com/rockchip-linux/rkdeveloptool) (built on the Pi). Debian's package
+      (Pine64 fork) has no `cs`, and its default target is the **eMMC**, so don't write with it.
+   3. `rkdeveloptool db rk3588_loader_v1.24.114.bin`, `cs 9` (SPI NOR), `rfi` (must say 16 MB), `wl 0 u-boot-rockchip-spi.bin`,
+      `rl 0 <sectors> readback.bin` and compare the sha256, `rd`. The environment at 0xC00000 is outside the image and survives.
+   The one step that still needs a person is holding MASK.

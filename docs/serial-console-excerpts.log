@@ -218,3 +218,22 @@ U-Boot 2026.07_armbian-2026.07-Sece3-P196e-Hc922-V9adf-Bd800-R448a-r8125phy-env-
 ** Booting bootflow '<NULL>' with efi_mgr
 Booting: Label: GRUB Device path: /HD(1,GPT,453a8a32-8273-4ae5-8c02-f6e22928bb25,0x8000,0x100000)/\EFI\BOOT\BOOTAA64.EFI
 # no "Cannot persist EFI variables" line; Linux: BootCurrent 0002, BootOrder 0002 0000 0001 (two reboots)
+
+## 20. Patch 0005, first build: SPL hangs hashing ATF (CE SHA-256 in the SPL), recovered over Maskrom
+U-Boot SPL 2026.07_armbian-2026.07-Sece3-P196e-Hc922-V9adf-Bd800-R448a-r8125phy-env-pci-https-dirty (Nov 29 2026 - 22:15:01 +0000)
+Trying to boot from SPI
+## Checking hash(es) for config config-8 ... OK
+## Checking hash(es) for Image atf-1 ... sha256
+# (no further output)
+
+## 21. Patch 0005, fixed build (CE SHA off) from SPI: cold boot OK, HTTPS 8.3 MiB/s
+## Checking hash(es) for Image u-boot ... sha256+ OK
+## Checking hash(es) for Image atf-2 ... sha256+ OK
+U-Boot 2026.07_armbian-2026.07-Sece3-P196e-Hc922-V9adf-Bd800-R448a-r8125phy-env-pci-https-dirty (Nov 29 2026 - 22:35:40 +0000)
+=> wget 0x10000000 http://10.37.22.2:8081/armbian/Image
+47108608 bytes transferred in 2011 ms (22.3 MiB/s)
+=> wget 0x18000000 https://netboot.lambev.pro/armbian/Image
+47108608 bytes transferred in 5400 ms (8.3 MiB/s)
+=> tftpboot 0x18000000 10.37.22.2:armbian/Image
+	 9.4 MiB/s
+# after a cold DC power-on instead of a reboot from Linux: HTTP 11.3 MiB/s, TFTP 4 MiB/s (100 Mbit link), HTTPS 8.3

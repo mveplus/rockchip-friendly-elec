@@ -8,6 +8,7 @@ The full boot sequence from ROM to Linux, including the EFI/GRUB path added on 2
 - **Patch 0002** [`board: nanopi6-series: honour saved environment on the T6`](../u-boot/patches/0002-board-nanopi6-series-honour-saved-environment-on-the.patch)
 - **Patch 0003** [`boot: bootmeth: keep global bootmeths last in a custom order`](../u-boot/patches/0003-boot-bootmeth-keep-global-bootmeths-last-in-a-custom-order.patch) (2026-11-29; plus `CONFIG_PCI_INIT_R`, see [u-boot.md](u-boot.md#build-fragments))
 - **Patch 0004** [`efi_loader: scan NVMe before registering disks`](../u-boot/patches/0004-efi_loader-scan-NVMe-before-registering-disks.patch) (2026-11-29)
+- **Patch 0005** [`mbedtls: use the ARMv8 Crypto Extensions for AES-GCM`](../u-boot/patches/0005-mbedtls-use-ARMv8-Crypto-Extensions-for-AES-GCM.patch) (2026-11-29, HTTPS speed only)
 
 ## 1. Before: Armbian 26.11.3 as flashed
 

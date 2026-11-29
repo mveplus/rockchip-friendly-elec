@@ -45,12 +45,15 @@ done
 sed -i "s|^CONFIG_WGET_BUILTIN_CACERT_PATH=\"\([^/][^\"]*\)\"|CONFIG_WGET_BUILTIN_CACERT_PATH=\"$CFG/\1\"|" .config
 make -s olddefconfig
 for f in t6 ${FRAGMENTS:-}; do
-  grep -E '^CONFIG_[A-Z0-9_]+=' "$CFG/$f.config" | while read -r l; do
+  grep -E '^CONFIG_[A-Z0-9_]+=|^# CONFIG_[A-Z0-9_]+ is not set$' "$CFG/$f.config" | while read -r l; do
     case $l in CONFIG_WGET_BUILTIN_CACERT_PATH=*) continue;; esac   # rewritten to an absolute path above
     grep -qxF "$l" .config || { echo "fragment $f: '$l' not in final .config (dependency?)" >&2; exit 1; }
   done
 done
 R=$W/rkbin/rk35
 make -s -j"$(nproc)" BL31=$R/rk3588_bl31_v1.48.elf ROCKCHIP_TPL=$R/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin
+# The SPL must not use the ARMv8 Crypto Extensions: with CE SHA-256 it hangs while hashing ATF
+# (bricked SPI boot on 2026-11-29). U-Boot proper may (patch 0005, AES-GCM for HTTPS).
+if nm spl/u-boot-spl | grep -qi armv8_ce; then echo "SPL contains ARMv8 CE code, refusing" >&2; exit 1; fi
 cp u-boot-rockchip.bin u-boot-rockchip-spi.bin $W/out/
 sha256sum $W/out/*.bin

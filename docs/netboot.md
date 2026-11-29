@@ -12,7 +12,7 @@ Since 2026-11-29 there are four modes, all armed by `/boot/netboot.env` and run 
 | `pxe` | `netboot-pxe` proxyDHCP + TFTP, `pxelinux.cfg/default` | works (patch 0001) |
 | `efi` | TFTP `arm64/snp.efi` (iPXE, `NAP_NULL`) → `boot.ipxe` | works (below: two bugs fixed) |
 | `http` | `netboot-http` busybox httpd `:8081` | works with the stock U-Boot, 22 MiB/s |
-| `https` | Caddy `https://netboot.lambev.pro` → `:8081` | needs the `https` U-Boot build (in SPI), 1.9 MiB/s, verified TLS |
+| `https` | Caddy `https://netboot.lambev.pro` → `:8081` | needs the `https` U-Boot build (in SPI), 8.3 MiB/s (patch 0005), verified TLS |
 
 While EFI/GRUB is the default boot path, run `sudo fw_setenv bootmeths script` first, because the hook lives in `boot.scr`.
 Formats, speeds and the HTTPS details: [boot-process.md section 7](boot-process.md#7-network-boot-paths).
@@ -109,8 +109,8 @@ Unknown kernel command line parameters "netboot=pxe-uboot" ...
 - The boot ROM now loads U-Boot from **SPI**. The eMMC copy is still there as fallback (erase SPI to return to it).
 - **PXE boot works with no script workaround.** The hook's manual PHY write is now opt-in (`netboot_phy_regs`, for unpatched U-Boot).
 - **EFI path: works since 2026-11-29**, see [EFI netboot with iPXE](#efi-netboot-with-ipxe-fixed-2026-11-29) below.
-- Recovery if a future SPI U-Boot fails: Maskrom (hold MASK, power on), `upgrade_tool DB rk3588_loader_v1.24.114.bin`,
-  then erase the SPI. The board falls back to the eMMC U-Boot.
+- Recovery if a future SPI U-Boot fails: Maskrom over USB, then rewrite the SPI with a known-good image. Done for real on
+  2026-11-29 from rpi5-ai: [boot-process.md section 8](boot-process.md#8-recovery-from-least-to-most-drastic).
 
 ### EFI netboot with iPXE (fixed 2026-11-29)
 
